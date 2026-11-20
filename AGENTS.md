@@ -52,7 +52,7 @@ mise run build:typescript
 
 # Run a single test
 cd go && go test ./inbound/... -run TestOperationIDs
-cd python && uv run pytest tests/test_workflow.py -k <pattern>
+cd python && uv run pytest tests/test_handler.py -k list_tools
 ```
 
 ## Code Style & Conventions
@@ -71,8 +71,9 @@ cd python && uv run pytest tests/test_workflow.py -k <pattern>
 - The SDK wheel owns the `temporalio` package. Do not add `__init__.py` to `python/src/temporalio`.
 - uv installs this package as a wheel, not in editable mode. The root `mise.toml` sets
   `UV_NO_EDITABLE=1`. Run Python commands through `mise run` or from a shell with mise activated.
-- `temporalio.nexusmcp` and `temporalio.nexusmcp.workflow` must stay safe to import in Workflow
-  code. Put handler-only imports in `temporalio.nexusmcp.handler`.
+- `temporalio.nexusmcp`, `temporalio.nexusmcp.handler`, and `temporalio.nexusmcp.workflow` must
+  stay safe to import in Workflow code. `temporalio.nexusmcp` imports `handler` to export
+  `service_handler` and `tool`.
 - Type checkers: pyright, mypy, and basedpyright (`python/basedpyrightconfig.json`). Docstrings use
   the Google convention.
 
