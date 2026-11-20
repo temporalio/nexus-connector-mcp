@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 const (
@@ -99,7 +100,7 @@ func (c *connector) operationID(ctx context.Context, prefix, operation string) s
 func (c *connector) listTools(ctx context.Context, prefix string) (*mcp.ListToolsResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, listToolsTimeout)
 	defer cancel()
-	operation := mcpwire.ListToolsOperation
+	operation := wire.ListToolsOperation
 	h, err := c.nexus.start(ctx, c.operationID(ctx, prefix, operation), operation, nil, listToolsTimeout)
 	if err != nil {
 		return nil, c.listToolsError(err)
@@ -187,7 +188,7 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 	// TODO(long-nt-tran): check the name against a cached tool list, so
 	// tools/call can start only the operations that list_tools returns.
 	name := req.Params.Name
-	if name == "" || name == mcpwire.ListToolsOperation {
+	if name == "" || name == wire.ListToolsOperation {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
 	h, err := c.nexus.start(ctx, c.operationID(ctx, prefix, name), name, args, 0)

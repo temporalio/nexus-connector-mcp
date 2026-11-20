@@ -26,6 +26,8 @@ import (
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/temporalnexus"
+
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 const (
@@ -66,7 +68,7 @@ type listToolsResult struct {
 // APIs given an upstream MCP spec.
 func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 	service := nexus.NewService(u.Service)
-	service.MustRegister(nexus.NewSyncOperation(listToolsOperation,
+	service.MustRegister(nexus.NewSyncOperation(wire.ListToolsOperation,
 		func(ctx context.Context, _ nexus.NoValue, _ nexus.StartOperationOptions) (*listToolsResult, error) {
 			// The Worker logger comes from the client options of the user.
 			tools, err := handleListTools(ctx, temporalnexus.GetLogger(ctx), c)
@@ -125,7 +127,7 @@ func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 func startTool(ctx context.Context, u *Upstream, c *toolCache, activityName string, nc temporalnexus.NexusClient, arguments json.RawMessage, opts temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
 	var none temporalnexus.TemporalOperationResult[any]
 	name := nexus.ExtractHandlerInfo(ctx).Operation
-	if !isToolName(name) {
+	if !wire.IsToolName(name) {
 		return none, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeNotFound, "invalid or reserved tool name")
 	}
 

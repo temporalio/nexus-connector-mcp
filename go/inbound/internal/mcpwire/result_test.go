@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 func TestResultKeepsLargeIntegers(t *testing.T) {
@@ -58,7 +59,7 @@ func TestMCPResultKeepsContentMetaAndErrorFlag(t *testing.T) {
 	result, err := mcpwire.Result(map[string]any{
 		"content": []any{map[string]any{"type": "image", "data": "", "mimeType": "image/png"}},
 		"isError": true,
-		"_meta":   map[string]any{"trace": "id", mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
+		"_meta":   map[string]any{"trace": "id", wire.ResultFormatKey: wire.ResultFormatMCP},
 	})
 	require.NoError(t, err)
 	require.True(t, result.IsError)
@@ -68,7 +69,7 @@ func TestMCPResultKeepsContentMetaAndErrorFlag(t *testing.T) {
 
 	result, err = mcpwire.Result(map[string]any{
 		"content": []any{},
-		"_meta":   map[string]any{mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
+		"_meta":   map[string]any{wire.ResultFormatKey: wire.ResultFormatMCP},
 	})
 	require.NoError(t, err)
 	require.Empty(t, result.Meta)
@@ -79,7 +80,7 @@ func TestInvalidMCPResultFails(t *testing.T) {
 
 	_, err := mcpwire.Result(map[string]any{
 		"content": json.Number("5"),
-		"_meta":   map[string]any{mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
+		"_meta":   map[string]any{wire.ResultFormatKey: wire.ResultFormatMCP},
 	})
 	require.ErrorContains(t, err, "decode MCP result")
 }

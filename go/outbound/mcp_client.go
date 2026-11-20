@@ -8,20 +8,8 @@ import (
 	"maps"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-)
 
-const (
-	// resultFormatKey marks a Nexus operation result that is already an MCP
-	// tool result.
-	//
-	// callTool sets this key to resultFormatMCP in the _meta of the upstream
-	// tool result and returns the result. The inbound connector and the
-	// Workflow client check for the key, remove it, and return the result as
-	// the upstream server sent it, with its content, _meta, and isError. They
-	// wrap any other result in a new MCP tool result.
-	resultFormatKey = "io.temporal/resultFormat"
-	// resultFormatMCP is the value of resultFormatKey for an MCP tool result.
-	resultFormatMCP = "mcp"
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 // invalidToolListError is an upstream tool list that the proxy cannot use. A
@@ -70,7 +58,7 @@ func listTools(ctx context.Context, u *Upstream) ([]*mcp.Tool, error) {
 			if tool == nil {
 				return nil, invalidToolListErrorf("upstream returned a null tool")
 			}
-			if !isToolName(tool.Name) {
+			if !wire.IsToolName(tool.Name) {
 				return nil, invalidToolListErrorf("upstream returned an empty or reserved tool name: %q", tool.Name)
 			}
 			if names[tool.Name] {
@@ -128,7 +116,7 @@ func callTool(ctx context.Context, u *Upstream, tool string, arguments json.RawM
 	if complete.Meta == nil {
 		complete.Meta = mcp.Meta{}
 	}
-	complete.Meta[resultFormatKey] = resultFormatMCP
+	complete.Meta[wire.ResultFormatKey] = wire.ResultFormatMCP
 	encoded, err := json.Marshal(&complete)
 	if err != nil {
 		return nil, errProtocol
