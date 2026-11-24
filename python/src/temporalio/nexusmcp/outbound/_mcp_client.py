@@ -21,6 +21,21 @@ _RESULT_FORMAT_KEY = "io.temporal/resultFormat"
 _RESULT_FORMAT_MCP = "mcp"
 
 
+def first_leaf(err: BaseException) -> BaseException:
+    """Return the first exception in an exception group.
+
+    A cancellation in the group comes first, so it does not become a
+    retryable upstream failure.
+    """
+    if isinstance(err, BaseExceptionGroup):
+        leaves = [first_leaf(child) for child in err.exceptions]  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+        for leaf in leaves:
+            if isinstance(leaf, asyncio.CancelledError):
+                return leaf
+        return leaves[0]
+    return err
+
+
 class InvalidToolListError(Exception):
     """An upstream tool list that the proxy cannot use.
 
@@ -37,6 +52,16 @@ async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
             tool name, the same tool name more than once, or a cursor that it
             returned before.
     """
+    try:
+        return await _read_tools(upstream)
+    # The MCP client raises an error from inside its context in an exception
+    # group. Raise the error itself, so the caller can classify and log it.
+    except BaseExceptionGroup as group:
+        raise first_leaf(group) from None
+
+
+async def _read_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
+    """Read all tool-list pages in one client session."""
     tools: dict[str, dict[str, Any]] = {}
     # Get a session to the upstream MCP server through the provided client
     # factory. For now, we open and close the connection on every call, which
