@@ -58,17 +58,18 @@ type listToolsResult struct {
 	Tools []*mcp.Tool `json:"tools"`
 }
 
-// newService returns the Nexus service of an upstream.
+// newService returns the Nexus service of an upstream. Discovery changes the
+// tool cache, not the handlers.
 //
 // TODO(long-nt-tran): investigate smart type inference here based on in/out
 // schemas + past tool calls. This would allow us to provide smartly typed
 // APIs given an upstream MCP spec.
-func newService(u *Upstream, activityName string) *nexus.Service {
+func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 	service := nexus.NewService(u.Service)
 	service.MustRegister(nexus.NewSyncOperation(listToolsOperation,
 		func(ctx context.Context, _ nexus.NoValue, _ nexus.StartOperationOptions) (*listToolsResult, error) {
 			// The Worker logger comes from the client options of the user.
-			tools, err := handleListTools(ctx, temporalnexus.GetLogger(ctx), u)
+			tools, err := handleListTools(ctx, temporalnexus.GetLogger(ctx), c)
 			if err != nil {
 				return nil, err
 			}
@@ -96,7 +97,7 @@ func newService(u *Upstream, activityName string) *nexus.Service {
 				return temporalnexus.TemporalOperationResult[any]{}, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "cannot read tool arguments")
 			}
 			// This is an async SAA-backed call, where the activity is the HTTP call upstream.
-			return startTool(ctx, activityName, nc, arguments, opts)
+			return startTool(ctx, c, activityName, nc, arguments, opts)
 		},
 	})
 
@@ -108,40 +109,20 @@ func newService(u *Upstream, activityName string) *nexus.Service {
 	return service
 }
 
-// handleListTools runs discovery for each call. An invalid tool list gives a
-// non-retryable internal handler error. Any other failure gives an unavailable
-// handler error. The log and the error leave out the cause, because upstream
-// errors can hold credentials and private URLs. The log has the error type.
-//
-// TODO(long-nt-tran): cache the last successful tool list, and use it before
-// calling upstream (similar to what MCP SDK does).
-func handleListTools(ctx context.Context, logger log.Logger, u *Upstream) ([]*mcp.Tool, error) {
-	tools, err := listTools(ctx, u)
-	if err == nil {
-		return tools, nil
-	}
-	if ctx.Err() == nil {
-		logger.Warn("could not discover upstream MCP tools", "service", u.Service, "errorType", errorType(err))
-	}
-	if _, ok := errors.AsType[*invalidToolListError](err); ok {
-		// A retry gets the same list until the upstream changes. The caller
-		// can call list_tools again after that.
-		return nil, &nexus.HandlerError{
-			Type:          nexus.HandlerErrorTypeInternal,
-			Message:       "upstream tool list is not valid",
-			RetryBehavior: nexus.HandlerErrorRetryBehaviorNonRetryable,
-		}
-	}
-	return nil, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeUnavailable, "upstream tool list is not available")
-}
-
 // startTool uses temporalnexus to async-start an SAA for the tool named by the Nexus
 // operation.
 //
 // A retried start uses the same Activity ID. USE_EXISTING attaches it to a
 // running Activity. If the Activity already closed, the start fails with
 // ActivityExecutionAlreadyStarted, and startTool returns the Activity outcome.
-func startTool(ctx context.Context, activityName string, nc temporalnexus.NexusClient, arguments json.RawMessage, opts temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
+//
+// The tool must be in the tool cache. A cache miss refreshes the cache once,
+// because the tool can be new upstream, or this Worker has not listed the
+// tools yet. A cache hit makes no upstream call. A tool that is not found can
+// still have an Activity from an earlier start of this call, for example if
+// the upstream removed the tool after that start. The retried start then
+// reattaches to that Activity.
+func startTool(ctx context.Context, c *toolCache, activityName string, nc temporalnexus.NexusClient, arguments json.RawMessage, opts temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
 	var none temporalnexus.TemporalOperationResult[any]
 	name := nexus.ExtractHandlerInfo(ctx).Operation
 	if !isToolName(name) {
@@ -161,6 +142,22 @@ func startTool(ctx context.Context, activityName string, nc temporalnexus.NexusC
 
 	info := nexus.ExtractHandlerInfo(ctx)
 	id := activityID(temporalnexus.GetOperationInfo(ctx).Endpoint, info.Service, info.Operation, opts.RequestID)
+	_, err := c.findTool(ctx, temporalnexus.GetLogger(ctx), name)
+	if errors.Is(err, errToolNotFound) {
+		exists, existsErr := c.activityExists(ctx, nc, id)
+		switch {
+		case existsErr != nil:
+			return none, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeUnavailable, "cannot check for an earlier start of the tool call: %v", existsErr)
+		case exists:
+			err = nil
+		}
+	}
+	switch {
+	case errors.Is(err, errToolNotFound):
+		return none, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeNotFound, "%v", err)
+	case err != nil:
+		return none, discoveryHandlerError(err)
+	}
 	options := client.StartActivityOptions{
 		ID:                       id,
 		StartToCloseTimeout:      defaultStartToCloseTimeout,
@@ -175,6 +172,16 @@ func startTool(ctx context.Context, activityName string, nc temporalnexus.NexusC
 		return closedResult(ctx, handle)
 	}
 	return result, err
+}
+
+// describeActivity reports whether the Activity with ID id exists.
+func describeActivity(ctx context.Context, nc temporalnexus.NexusClient, id string) (bool, error) {
+	handle := nc.GetWorkflowClient().GetActivityHandle(client.GetActivityHandleOptions{ActivityID: id})
+	_, err := handle.Describe(ctx, client.DescribeActivityOptions{})
+	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // closedResult returns the outcome of a closed Activity as a sync result.
@@ -197,6 +204,30 @@ func closedResult(ctx context.Context, handle client.ActivityHandle) (temporalne
 		return none, nexus.NewOperationFailedErrorf("upstream call failed")
 	}
 	return temporalnexus.NewSyncResult[any](result), nil
+}
+
+// handleListTools runs discovery and returns the last successful tool list.
+func handleListTools(ctx context.Context, logger log.Logger, c *toolCache) ([]*mcp.Tool, error) {
+	tools, err := c.listTools(ctx, logger)
+	if err != nil {
+		return nil, discoveryHandlerError(err)
+	}
+	return tools, nil
+}
+
+// discoveryHandlerError returns the handler error for a tool list that
+// discovery could not get. An invalid tool list gives a non-retryable internal
+// error. A retry gets the same list until the upstream changes, and the caller
+// can call again after that. Any other failure gives an unavailable error.
+func discoveryHandlerError(err error) error {
+	if errors.Is(err, errToolListInvalid) {
+		return &nexus.HandlerError{
+			Type:          nexus.HandlerErrorTypeInternal,
+			Message:       err.Error(),
+			RetryBehavior: nexus.HandlerErrorRetryBehaviorNonRetryable,
+		}
+	}
+	return nexus.NewHandlerErrorf(nexus.HandlerErrorTypeUnavailable, "%v", err)
 }
 
 // activityID returns "mcp-outbound-{endpoint}-{service}-{operation}-{request_id}".
