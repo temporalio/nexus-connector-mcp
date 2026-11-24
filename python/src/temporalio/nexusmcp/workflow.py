@@ -23,7 +23,7 @@ class NexusMCPClient:
             endpoint: The Nexus endpoint name.
         """
         raise NotImplementedError(
-            "temporalio.nexus_mcp.workflow.NexusMCPClient is not implemented"
+            "temporalio.nexusmcp.workflow.NexusMCPClient is not implemented"
         )
 
     async def list_tools(self) -> list[Tool]:
