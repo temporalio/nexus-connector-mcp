@@ -97,7 +97,7 @@ func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 				return temporalnexus.TemporalOperationResult[any]{}, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "cannot read tool arguments")
 			}
 			// This is an async SAA-backed call, where the activity is the HTTP call upstream.
-			return startTool(ctx, c, activityName, nc, arguments, opts)
+			return startTool(ctx, u, c, activityName, nc, arguments, opts)
 		},
 	})
 
@@ -122,7 +122,7 @@ func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 // still have an Activity from an earlier start of this call, for example if
 // the upstream removed the tool after that start. The retried start then
 // reattaches to that Activity.
-func startTool(ctx context.Context, c *toolCache, activityName string, nc temporalnexus.NexusClient, arguments json.RawMessage, opts temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
+func startTool(ctx context.Context, u *Upstream, c *toolCache, activityName string, nc temporalnexus.NexusClient, arguments json.RawMessage, opts temporalnexus.StartTemporalOperationOptions) (temporalnexus.TemporalOperationResult[any], error) {
 	var none temporalnexus.TemporalOperationResult[any]
 	name := nexus.ExtractHandlerInfo(ctx).Operation
 	if !isToolName(name) {
@@ -142,7 +142,7 @@ func startTool(ctx context.Context, c *toolCache, activityName string, nc tempor
 
 	info := nexus.ExtractHandlerInfo(ctx)
 	id := activityID(temporalnexus.GetOperationInfo(ctx).Endpoint, info.Service, info.Operation, opts.RequestID)
-	_, err := c.findTool(ctx, temporalnexus.GetLogger(ctx), name)
+	tool, err := c.findTool(ctx, temporalnexus.GetLogger(ctx), name)
 	if errors.Is(err, errToolNotFound) {
 		exists, existsErr := c.activityExists(ctx, nc, id)
 		switch {
@@ -158,12 +158,14 @@ func startTool(ctx context.Context, c *toolCache, activityName string, nc tempor
 	case err != nil:
 		return none, discoveryHandlerError(err)
 	}
-	options := client.StartActivityOptions{
-		ID:                       id,
-		StartToCloseTimeout:      defaultStartToCloseTimeout,
-		ActivityIDConflictPolicy: enumspb.ACTIVITY_ID_CONFLICT_POLICY_USE_EXISTING,
-		ActivityIDReusePolicy:    enumspb.ACTIVITY_ID_REUSE_POLICY_REJECT_DUPLICATE,
+
+	// A reattaching start has no tool. Its options do not matter, because
+	// the Activity exists.
+	var annotations *mcp.ToolAnnotations
+	if tool != nil {
+		annotations = tool.Annotations
 	}
+	options := u.activityOptionsFor(name, annotations, id)
 	result, err := temporalnexus.StartUntypedActivity[any](ctx, nc, options, activityName, callToolInput{Tool: name, Arguments: arguments})
 	if _, ok := errors.AsType[*serviceerror.ActivityExecutionAlreadyStarted](err); ok {
 		// A retried start of an Activity that already closed. Return its
@@ -204,6 +206,32 @@ func closedResult(ctx context.Context, handle client.ActivityHandle) (temporalne
 		return none, nexus.NewOperationFailedErrorf("upstream call failed")
 	}
 	return temporalnexus.NewSyncResult[any](result), nil
+}
+
+// activityOptionsFor returns the Activity options of the call with Activity
+// ID id to tool name. It starts from the tool override, fills the proxy
+// defaults, and sets the fields that the proxy owns. NewPlugin rejects an
+// override that sets those fields.
+//
+// The default retry policy depends on the tool annotations. A tool with
+// readOnlyHint=true or idempotentHint=true uses the Temporal default retry
+// policy, because a repeated call has no additional effect. Other tools get
+// one attempt. This includes a tool without annotations, because MCP then
+// assumes destructiveHint=true and idempotentHint=false. A retry policy in the
+// override replaces the default.
+func (u *Upstream) activityOptionsFor(name string, annotations *mcp.ToolAnnotations, id string) client.StartActivityOptions {
+	options := u.ActivityOptionsOverrides[name]
+	if options.StartToCloseTimeout == 0 {
+		options.StartToCloseTimeout = defaultStartToCloseTimeout
+	}
+	retrySafe := annotations != nil && (annotations.ReadOnlyHint || annotations.IdempotentHint)
+	if options.RetryPolicy == nil && !retrySafe {
+		options.RetryPolicy = &temporal.RetryPolicy{MaximumAttempts: 1}
+	}
+	options.ID = id
+	options.ActivityIDConflictPolicy = enumspb.ACTIVITY_ID_CONFLICT_POLICY_USE_EXISTING
+	options.ActivityIDReusePolicy = enumspb.ACTIVITY_ID_REUSE_POLICY_REJECT_DUPLICATE
+	return options
 }
 
 // handleListTools runs discovery and returns the last successful tool list.
