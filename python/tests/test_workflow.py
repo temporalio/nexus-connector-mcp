@@ -120,11 +120,11 @@ async def test_call_tool_calls_the_operation_of_the_same_name(
     assert fake.calls == [("lookup", {"q": "x"}), ("lookup", {})]
 
 
-async def test_empty_and_list_tools_names_raise_invalid_params(
+async def test_empty_and_reserved_names_raise_invalid_params(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, fake = _client(monkeypatch, {})
-    for name in ["", "list_tools"]:
+    for name in ["", "list_tools", "get_input_requests", "provide_input"]:
         with pytest.raises(MCPError) as info:
             await client.call_tool(name)
         assert info.value.error.code == types.INVALID_PARAMS
