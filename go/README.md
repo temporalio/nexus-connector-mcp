@@ -96,7 +96,8 @@ func main() {
 | --- | --- |
 | `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
 | `tools/call` | Starts the operation of the tool on its service and waits for its result. |
-| `tasks/get` | Describes the operation. Returns the result when it is complete. |
+| `tasks/get` | Describes the operation. Returns the result when it is complete. While a Workflow run of the operation runs, it also runs `get_input_requests`. |
+| `tasks/update` | Runs `provide_input` to send answers to the Workflow run. |
 | `tasks/cancel` | Cancels the operation. |
 
 Each tool call starts a standalone Nexus operation in the namespace of `Client`. The Nexus endpoint
@@ -167,6 +168,55 @@ is the Nexus operation ID. `ReturnTaskAfter` sets when the connector returns the
 
 A client without the tasks extension waits for the result.
 
+### Ask for input
+
+A tool backed by a Workflow run can ask the MCP client for input. Create an `Elicitor` in the
+Workflow, then call `Elicit`:
+
+```go
+func BookFlight(ctx workflow.Context, in BookInput) (BookOutput, error) {
+	elicitor, err := nexusmcp.NewElicitor(ctx)
+	if err != nil {
+		return BookOutput{}, err
+	}
+	answer, err := elicitor.Elicit(ctx, &mcp.ElicitParams{
+		Message: "Which seat do you want?",
+		RequestedSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"seat": map[string]any{"type": "string"}},
+			"required":   []string{"seat"},
+		},
+	})
+	if err != nil {
+		return BookOutput{}, err
+	}
+	// The action is "accept", "decline", or "cancel". The connector does not
+	// check the content against the schema.
+	seat, ok := answer.Content["seat"].(string)
+	if answer.Action != "accept" || !ok {
+		return BookOutput{}, temporal.NewApplicationError("no seat selected", "NoSeat")
+	}
+	return book(ctx, in, seat)
+}
+```
+
+`RequestedSchema` must be a flat object. MCP allows string, number, integer, boolean, and enum array
+properties. `Elicit` returns an error for another property type or an unknown string format. It does
+not check enum entries or default values.
+
+While a request is pending, `tasks/get` returns the status `input_required` with the request in
+`inputRequests`. The client answers with `tasks/update`, and `Elicit` returns the answer. The
+connector reads and answers the requests through the `get_input_requests` and `provide_input`
+operations that `nexusmcp.Register` adds. `get_input_requests` can take up to 3 seconds, and
+`provide_input` up to 10 seconds.
+
+Only a client that has a task can answer. A client without the tasks extension has none, and
+`inbound.NeverReturnTask` disables tasks. If the client does not declare the elicitation mode of the
+request, `tasks/get` returns the error `-32021`.
+
+The operation must start its own Workflow run. Sync operations, operations backed only by an
+Activity, and operations that use a running Workflow, such as an Update, cannot ask for input.
+
 ### Authentication
 
 Add authentication, TLS, and rate limiting with your own HTTP middleware around the handler.
@@ -228,6 +278,10 @@ Nexus service:
 
 If the upstream tool returns a result with `isError` set, the caller gets that result and the
 Activity completes. A failed upstream call fails the Activity. See [Failures](#failures).
+
+The names `list_tools`, `get_input_requests`, and `provide_input`, and names that start with
+`__temporal_`, are reserved. If an upstream tool has a reserved name, the proxy rejects the whole tool
+list of that upstream.
 
 ### Upstream options
 

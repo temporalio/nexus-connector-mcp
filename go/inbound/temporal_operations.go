@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"time"
 
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 const (
@@ -44,6 +47,12 @@ type opState struct {
 	scheduled time.Time
 	// closed is zero while the operation runs.
 	closed time.Time
+	// run is the Workflow run that the operation started, or nil. Only such
+	// an operation can ask the client for input.
+	run *wire.WorkflowRun
+	// service and endpoint are the Nexus service and endpoint of the
+	// operation.
+	service, endpoint string
 }
 
 // nexusClient starts standalone Nexus operations on one Nexus service and
@@ -78,7 +87,13 @@ func (o operations) describe(ctx context.Context, id string) (opState, error) {
 	if err != nil {
 		return opState{}, notFound(err)
 	}
-	state := opState{scheduled: d.ScheduledTime, closed: d.CloseTime}
+	state := opState{
+		scheduled: d.ScheduledTime,
+		closed:    d.CloseTime,
+		run:       backingRun(d.RawInfo.GetLinks()),
+		service:   d.Service,
+		endpoint:  d.Endpoint,
+	}
 	switch d.Status {
 	case enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING:
 		state.status = opRunning
@@ -94,6 +109,22 @@ func (o operations) describe(ctx context.Context, id string) (opState, error) {
 		return opState{}, fmt.Errorf("unknown operation status %s", d.Status)
 	}
 	return state, nil
+}
+
+// backingRun returns the Workflow run that the operation started, or nil. The
+// handler SDK links the operation to the event that started the run. Links to
+// other events are for an operation that shares a Workflow run with other
+// operations, such as an Update of a running Workflow. That operation cannot
+// ask for input, because its caller could then see and answer the requests of
+// the other callers.
+func backingRun(links []*commonpb.Link) *wire.WorkflowRun {
+	for _, link := range links {
+		event := link.GetWorkflowEvent()
+		if event.GetEventRef().GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED {
+			return &wire.WorkflowRun{WorkflowID: event.GetWorkflowId(), RunID: event.GetRunId()}
+		}
+	}
+	return nil
 }
 
 // read reads the result of the operation with the operation ID id. See wait.

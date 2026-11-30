@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 
 	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // svcB is the second service of the tests with more than one service.
@@ -275,18 +277,30 @@ func TestCallToolWithOneServiceAndPrefix(t *testing.T) {
 func TestCallToolWithReservedNameAfterPrefix(t *testing.T) {
 	t.Parallel()
 
-	// The tool "tools" of the service "list" gets the name "list_tools".
-	list := Service{Name: "list", Endpoint: "ep-list"}
-	fake := newFakeClient()
-	fake.toolLists = map[string]string{list.Name: tools("tools")}
-	fake.results["tools"] = `{"ok":true}`
-	c := newConnector(fake, Options{Services: []Service{list}, PrefixToolNames: true})
-	require.Equal(t, []string{"list_tools"}, listedNames(t, c))
+	// Each tool gets the name of a reserved operation, such as "list_tools"
+	// for the tool "tools" of the service "list".
+	for _, test := range []struct{ service, tool string }{
+		{"list", "tools"},
+		{"get", "input_requests"},
+		{"provide", "input"},
+	} {
+		t.Run(test.service, func(t *testing.T) {
+			t.Parallel()
 
-	result, err := call(t.Context(), c, "list_tools", "")
-	require.NoError(t, err)
-	require.JSONEq(t, `{"ok":true}`, string(mustJSON(t, result)))
-	requireStartedOn(t, fake, testPrefix, list, "tools")
+			s := Service{Name: test.service, Endpoint: "ep-" + test.service}
+			fake := newFakeClient()
+			fake.toolLists = map[string]string{s.Name: tools(test.tool)}
+			fake.results[test.tool] = `{"ok":true}`
+			c := newConnector(fake, Options{Services: []Service{s}, PrefixToolNames: true})
+			name := test.service + "_" + test.tool
+			require.Equal(t, []string{name}, listedNames(t, c))
+
+			result, err := call(t.Context(), c, name, "")
+			require.NoError(t, err)
+			require.JSONEq(t, `{"ok":true}`, string(mustJSON(t, result)))
+			requireStartedOn(t, fake, testPrefix, s, test.tool)
+		})
+	}
 }
 
 func TestCallToolReturnsTaskWithMultipleServices(t *testing.T) {
@@ -309,6 +323,43 @@ func TestCallToolFailsWhenTheToolListFails(t *testing.T) {
 	c := twoServices(newFakeClient(), Options{}, tools("lookup"), `not json`)
 	_, err := call(t.Context(), c, "lookup", "")
 	requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b"`)
+}
+
+func TestTaskInputUsesTheServiceOfTheTask(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeClient()
+	fake.results[wire.GetInputRequestsOperation] = `{"inputRequests":{"elicitation-1":{"method":"elicitation/create","params":{"message":"name?"}}}}`
+	fake.results[wire.ProvideInputOperation] = `null`
+	c := twoServices(fake, Options{}, tools("lookup"), tools("asks"))
+
+	result, err := callWithMeta(t.Context(), c, "asks", tasksMeta())
+	require.NoError(t, err)
+	id := result.(*mcpwire.CreateTaskResult).TaskID
+
+	got, err := c.getTask(t.Context(), id, formCaps)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskInputRequired, got.Status)
+	requireStartedOn(t, fake, inputIDPrefix, svcB, wire.GetInputRequestsOperation)
+
+	_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{
+		TaskID:         id,
+		InputResponses: mcp.InputResponseMap{"elicitation-1": &mcp.ElicitResult{Action: "accept"}},
+	})
+	require.NoError(t, err)
+	requireStartedOn(t, fake, inputIDPrefix, svcB, wire.ProvideInputOperation)
+
+	// A connector without a route to the service of the task reads no input
+	// requests and does not accept input.
+	other := newConnector(fake, Options{})
+	got, err = other.getTask(t.Context(), id, formCaps)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskWorking, got.Status)
+	_, err = other.updateTask(t.Context(), &mcpwire.UpdateTaskParams{
+		TaskID:         id,
+		InputResponses: mcp.InputResponseMap{"elicitation-1": &mcp.ElicitResult{Action: "accept"}},
+	})
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, `the connector has no route to service "svc-b" at endpoint "ep-b"`)
 }
 
 // mustJSON returns the structured content of a tool result as JSON.

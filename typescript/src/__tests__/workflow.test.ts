@@ -118,9 +118,9 @@ test('callTool calls the operation of the same name', async (t) => {
   ]);
 });
 
-test('empty and list_tools names throw InvalidParams', async (t) => {
+test('empty and reserved names throw InvalidParams', async (t) => {
   const { client, fake } = fakeClient();
-  for (const name of ['', 'list_tools']) {
+  for (const name of ['', 'list_tools', 'get_input_requests', 'provide_input']) {
     const err = await t.throwsAsync(client.callTool(name), { instanceOf: McpError });
     t.is(err?.code, ErrorCode.InvalidParams);
   }

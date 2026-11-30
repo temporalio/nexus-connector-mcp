@@ -3,12 +3,24 @@
 // same values.
 package wire
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
 
 const (
 	// ListToolsOperation is the Nexus operation that returns the MCP tools of
 	// a service as an MCP tools/list result.
 	ListToolsOperation = "list_tools"
+	// GetInputRequestsOperation returns the pending input requests of the
+	// Workflow run that backs an operation. The inbound connector calls it for
+	// tasks/get.
+	GetInputRequestsOperation = "get_input_requests"
+	// ProvideInputOperation delivers input responses to the Workflow run that
+	// backs an operation. The inbound connector calls it for tasks/update.
+	ProvideInputOperation = "provide_input"
 	// ReservedPrefix starts operation and service names that Temporal
 	// reserves.
 	ReservedPrefix = "__temporal_"
@@ -30,9 +42,34 @@ const (
 	ResultFormatMCP = "mcp"
 )
 
+// WorkflowRun names a Workflow run in the handler namespace. It is the input of
+// GetInputRequestsOperation. RunID is the first run of its chain. The input
+// operations use the current run of the chain, for example after
+// Continue-As-New.
+type WorkflowRun struct {
+	WorkflowID string `json:"workflowId"`
+	RunID      string `json:"runId"`
+}
+
+// InputRequests is the output of GetInputRequestsOperation.
+type InputRequests struct {
+	InputRequests mcp.InputRequestMap `json:"inputRequests"`
+}
+
+// ProvideInput is the input of ProvideInputOperation. The keys of
+// InputResponses are keys of InputRequests.InputRequests.
+type ProvideInput struct {
+	WorkflowRun
+
+	InputResponses map[string]*mcp.ElicitResult `json:"inputResponses"`
+}
+
+// ReservedOperations are the operations of a service that are not tools.
+var ReservedOperations = []string{ListToolsOperation, GetInputRequestsOperation, ProvideInputOperation}
+
 // IsToolName reports whether name can be a tool name. A tool name is not
-// empty. [ListToolsOperation] and names that start with [ReservedPrefix] are
+// empty. [ReservedOperations] and names that start with [ReservedPrefix] are
 // reserved.
 func IsToolName(name string) bool {
-	return strings.TrimSpace(name) != "" && name != ListToolsOperation && !strings.HasPrefix(name, ReservedPrefix)
+	return strings.TrimSpace(name) != "" && !slices.Contains(ReservedOperations, name) && !strings.HasPrefix(name, ReservedPrefix)
 }

@@ -11,12 +11,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 
 	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
+
+// formCaps declares form elicitation.
+var formCaps = &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{Form: &mcp.FormElicitationCapabilities{}}}
 
 // tasksMeta declares the tasks extension, as a client on MCP 2026-07-28 does
 // in the _meta of each request.
@@ -97,43 +102,43 @@ func TestGetTaskMapsOperationStates(t *testing.T) {
 		ids[name] = result.(*mcpwire.CreateTaskResult).TaskID
 	}
 
-	running, err := c.getTask(t.Context(), ids["slow"])
+	running, err := c.getTask(t.Context(), ids["slow"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "working", running.Status)
 	require.Nil(t, running.Result)
 
-	done, err := c.getTask(t.Context(), ids["lookup"])
+	done, err := c.getTask(t.Context(), ids["lookup"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "completed", done.Status)
 	require.False(t, done.Result.IsError)
 	require.Equal(t, time.Unix(200, 0).UTC().Format(time.RFC3339Nano), done.LastUpdatedAt)
 
 	// A handler failure is a tool error, so the task completes.
-	failed, err := c.getTask(t.Context(), ids["fails"])
+	failed, err := c.getTask(t.Context(), ids["fails"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "completed", failed.Status)
 	require.True(t, failed.Result.IsError)
 
 	fake.operations[ids["slow"]].status = enumspb.NEXUS_OPERATION_EXECUTION_STATUS_CANCELED
-	cancelled, err := c.getTask(t.Context(), ids["slow"])
+	cancelled, err := c.getTask(t.Context(), ids["slow"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "cancelled", cancelled.Status)
 
 	fake.operations[ids["slow"]].status = enumspb.NEXUS_OPERATION_EXECUTION_STATUS_TIMED_OUT
-	timedOut, err := c.getTask(t.Context(), ids["slow"])
+	timedOut, err := c.getTask(t.Context(), ids["slow"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "failed", timedOut.Status)
 	require.Equal(t, "operation timed out", timedOut.Error.Message)
 
 	fake.operations[ids["slow"]].status = enumspb.NEXUS_OPERATION_EXECUTION_STATUS_TERMINATED
-	terminated, err := c.getTask(t.Context(), ids["slow"])
+	terminated, err := c.getTask(t.Context(), ids["slow"], formCaps)
 	require.NoError(t, err)
 	require.Equal(t, "failed", terminated.Status)
 	require.Equal(t, "operation was terminated", terminated.Error.Message)
 
 	// A read failure is an error, not a tool result.
 	fake.readError = serviceerror.NewUnavailable("read unavailable")
-	_, err = c.getTask(t.Context(), ids["lookup"])
+	_, err = c.getTask(t.Context(), ids["lookup"], formCaps)
 	require.Error(t, err)
 }
 
@@ -167,7 +172,7 @@ func TestTaskMethodsOverMCPClient(t *testing.T) {
 	for _, method := range []string{"tasks/get", "tasks/cancel"} {
 		require.NoError(t, mcp.AddSendingCustomMethod[*mcpwire.TaskIDParams, *mcpwire.GetTaskResult](mcpClient, method))
 	}
-	require.NoError(t, mcp.AddSendingCustomMethod[*mcpwire.TaskIDParams, *mcpwire.AckResult](mcpClient, "tasks/update"))
+	require.NoError(t, mcp.AddSendingCustomMethod[*mcpwire.UpdateTaskParams, *mcpwire.AckResult](mcpClient, "tasks/update"))
 	session, err := mcpClient.Connect(t.Context(), clientTransport, nil)
 	require.NoError(t, err)
 	defer func() { _ = session.Close() }()
@@ -203,7 +208,15 @@ func TestTaskMethodsOverMCPClient(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{ids["slow"]}, fake.cancelled)
 
-	_, err = mcp.CallCustomMethod[*mcpwire.TaskIDParams, *mcpwire.AckResult](t.Context(), session, "tasks/update", params(ids["slow"]))
+	update := &mcpwire.UpdateTaskParams{TaskID: ids["slow"], InputResponses: mcp.InputResponseMap{"elicitation-1": &mcp.ElicitResult{Action: "accept"}}}
+	update.Meta = tasksMeta()
+	ack, err := mcp.CallCustomMethod[*mcpwire.UpdateTaskParams, *mcpwire.AckResult](t.Context(), session, "tasks/update", update)
+	require.NoError(t, err)
+	require.Equal(t, "complete", ack.ResultType)
+
+	// A null response is invalid params.
+	update.InputResponses["elicitation-1"] = nil
+	_, err = mcp.CallCustomMethod[*mcpwire.UpdateTaskParams, *mcpwire.AckResult](t.Context(), session, "tasks/update", update)
 	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcCode(err))
 
 	// A request without the tasks extension gets -32021. The client fills
@@ -235,4 +248,105 @@ func TestCallerIdentityFromTokenInfoReachesTaskMethods(t *testing.T) {
 	ctx := context.WithValue(t.Context(), requestExtraKey{}, &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: "issuer#alice"}})
 	c := newConnector(newFakeClient(), Options{})
 	require.Equal(t, ownerHash("issuer#alice"), c.owner(ctx))
+}
+
+func TestTaskAsksForInput(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeClient()
+	fake.results[wire.GetInputRequestsOperation] = `{"inputRequests":{"elicitation-1":{"method":"elicitation/create","params":{"mode":"form","message":"What is your name?"}}}}`
+	fake.results[wire.ProvideInputOperation] = `null`
+	// The test reads logs only after each call returns, so the writes do not
+	// race with the reads.
+	var logs strings.Builder
+	c := newConnector(fake, Options{Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	result, err := callWithMeta(t.Context(), c, "asks", tasksMeta())
+	require.NoError(t, err)
+	id := result.(*mcpwire.CreateTaskResult).TaskID
+
+	// The connector reads the input requests of the Workflow run that the
+	// operation links to.
+	got, err := c.getTask(t.Context(), id, formCaps)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskInputRequired, got.Status)
+	require.Equal(t, mcp.InputRequestMap{"elicitation-1": &mcp.ElicitParams{Mode: "form", Message: "What is your name?"}}, got.InputRequests)
+	require.Equal(t, &asksRun, fake.lastInput(wire.GetInputRequestsOperation))
+
+	// A client that cannot answer the request gets -32021.
+	_, err = c.getTask(t.Context(), id, nil)
+	requireRPCError(t, err, mcp.CodeMissingRequiredClientCapabilities, "elicitation.form")
+
+	// tasks/update sends the responses to the same Workflow run. Responses
+	// that are not elicitation results answer nothing.
+	update := &mcpwire.UpdateTaskParams{TaskID: id}
+	require.NoError(t, json.Unmarshal([]byte(`{"elicitation-1":{"action":"accept","content":{"name":"Ada"}},"roots-1":{"roots":[]}}`), &update.InputResponses))
+	answer := &mcp.ElicitResult{Action: "accept", Content: map[string]any{"name": "Ada"}}
+	ack, err := c.updateTask(t.Context(), update)
+	require.NoError(t, err)
+	require.Equal(t, "complete", ack.(*mcpwire.AckResult).ResultType)
+	require.Equal(t, wire.ProvideInput{
+		WorkflowRun:    asksRun,
+		InputResponses: map[string]*mcp.ElicitResult{"elicitation-1": answer},
+	}, fake.lastInput(wire.ProvideInputOperation))
+
+	// An unknown action is invalid params. The connector starts no operation.
+	starts := len(fake.starts)
+	_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{TaskID: id, InputResponses: mcp.InputResponseMap{"elicitation-1": &mcp.ElicitResult{Action: "ok"}}})
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, `unknown action "ok"`)
+	require.Len(t, fake.starts, starts)
+
+	// A handler without provide_input and a closed Workflow run wait for no
+	// input, so the connector acknowledges the responses.
+	fake.failures = map[string]error{wire.ProvideInputOperation: nexus.NewHandlerErrorf(nexus.HandlerErrorTypeNotFound, "operation not found")}
+	_, err = c.updateTask(t.Context(), update)
+	require.NoError(t, err)
+
+	// Other failures are errors.
+	unavailable := nexus.NewHandlerErrorf(nexus.HandlerErrorTypeUnavailable, "unavailable")
+	fake.failures = map[string]error{wire.ProvideInputOperation: unavailable}
+	_, err = c.updateTask(t.Context(), update)
+	require.ErrorIs(t, err, unavailable)
+	fake.failures = nil
+
+	// An input request read that fails leaves the task working, with a
+	// warning.
+	fake.results[wire.GetInputRequestsOperation] = `not json`
+	got, err = c.getTask(t.Context(), id, formCaps)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskWorking, got.Status)
+	require.Contains(t, logs.String(), `level=WARN msg="could not read input requests"`)
+
+	// A handler without input operations leaves the task working. Its
+	// NOT_FOUND failure is logged at debug level.
+	delete(fake.results, wire.GetInputRequestsOperation)
+	logs.Reset()
+	got, err = c.getTask(t.Context(), id, formCaps)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskWorking, got.Status)
+	require.Empty(t, got.InputRequests)
+	require.Contains(t, logs.String(), `level=DEBUG msg="could not read input requests"`)
+
+	// An operation without a Workflow run and a closed operation wait for no
+	// input. The connector acknowledges the responses and starts no
+	// operation.
+	for _, name := range []string{"slow", "lookup"} {
+		result, err := callWithMeta(t.Context(), c, name, tasksMeta())
+		require.NoError(t, err)
+		starts := len(fake.starts)
+		_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{TaskID: result.(*mcpwire.CreateTaskResult).TaskID, InputResponses: update.InputResponses})
+		require.NoError(t, err, name)
+		require.Len(t, fake.starts, starts)
+	}
+}
+
+func TestToolCallRejectsInputOperations(t *testing.T) {
+	t.Parallel()
+
+	c := newConnector(newFakeClient(), Options{})
+	for _, name := range []string{wire.GetInputRequestsOperation, wire.ProvideInputOperation} {
+		_, err := callWithMeta(t.Context(), c, name, nil)
+		var rpcErr *jsonrpc.Error
+		require.ErrorAs(t, err, &rpcErr, name)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
+	}
 }

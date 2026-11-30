@@ -25,7 +25,8 @@ const (
 	maxErrorBody = 4 << 10
 )
 
-// TaskClient sends JSON-RPC requests that declare the MCP tasks extension.
+// TaskClient sends JSON-RPC requests that declare elicitation and the MCP tasks
+// extension.
 //
 // TODO(long-nt-tran): use the MCP Go SDK client when it supports the tasks
 // extension. SDK v1.9.0 decodes a task result as a CallToolResult and drops
@@ -42,6 +43,15 @@ type Task struct {
 	TaskID     string              `json:"taskId"`
 	Status     string              `json:"status"`
 	Result     *mcp.CallToolResult `json:"result"`
+	// InputRequests maps a request key to a server-to-client request. It is
+	// set when Status is "input_required".
+	InputRequests map[string]InputRequest `json:"inputRequests"`
+}
+
+// InputRequest is one entry of the inputRequests of a task.
+type InputRequest struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 }
 
 // CallTool sends tools/call. A task result has ResultType "task". A tool
@@ -72,6 +82,20 @@ func (c TaskClient) CancelTask(ctx context.Context, taskID string) error {
 	return err
 }
 
+// UpdateTask sends tasks/update with responses to the input requests of the
+// task. responses maps a key of inputRequests to a response. It returns the
+// resultType of the result.
+func (c TaskClient) UpdateTask(ctx context.Context, taskID string, responses any) (string, error) {
+	raw, err := c.call(ctx, "tasks/update", "", map[string]any{"taskId": taskID, "inputResponses": responses})
+	if err != nil {
+		return "", err
+	}
+	var ack struct {
+		ResultType string `json:"resultType"`
+	}
+	return ack.ResultType, json.Unmarshal(raw, &ack)
+}
+
 func (c TaskClient) taskMethod(ctx context.Context, method, taskID string) (Task, error) {
 	raw, err := c.call(ctx, method, "", map[string]any{"taskId": taskID})
 	if err != nil {
@@ -84,9 +108,12 @@ func (c TaskClient) taskMethod(ctx context.Context, method, taskID string) (Task
 // call sends one JSON-RPC request and returns its result.
 func (c TaskClient) call(ctx context.Context, method, name string, params map[string]any) (json.RawMessage, error) {
 	params["_meta"] = map[string]any{
-		mcp.MetaKeyProtocolVersion:    protocolVersion,
-		mcp.MetaKeyClientInfo:         map[string]any{"name": "e2e", "version": "v0.0.0"},
-		mcp.MetaKeyClientCapabilities: map[string]any{"extensions": map[string]any{tasksExtension: map[string]any{}}},
+		mcp.MetaKeyProtocolVersion: protocolVersion,
+		mcp.MetaKeyClientInfo:      map[string]any{"name": "e2e", "version": "v0.0.0"},
+		mcp.MetaKeyClientCapabilities: map[string]any{
+			"elicitation": map[string]any{},
+			"extensions":  map[string]any{tasksExtension: map[string]any{}},
+		},
 	}
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	if err != nil {
