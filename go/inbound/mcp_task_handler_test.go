@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -230,4 +231,93 @@ func TestCallerIdentityFromTokenInfoReachesTaskMethods(t *testing.T) {
 	ctx := context.WithValue(t.Context(), requestExtraKey{}, &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: "issuer#alice"}})
 	c := newConnector(newFakeClient(), Options{})
 	require.Equal(t, ownerHash("issuer#alice"), c.owner(ctx))
+}
+
+func TestTaskAsksForInput(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeClient()
+	request := `{"method":"elicitation/create","params":{"mode":"form","message":"What is your name?"}}`
+	fake.results[mcpwire.GetInputRequestsOperation] = `{"inputRequests":{"elicitation-1":` + request + `}}`
+	fake.results[mcpwire.ProvideInputOperation] = `null`
+	// The test reads logs only after each call returns, so the writes do not
+	// race with the reads.
+	var logs strings.Builder
+	c := newConnector(fake, Options{Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	result, err := callWithMeta(t.Context(), c, "asks", tasksMeta())
+	require.NoError(t, err)
+	id := result.(*mcpwire.CreateTaskResult).TaskID
+
+	// The connector reads the input requests of the Workflow run that the
+	// operation links to.
+	got, err := c.getTask(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskInputRequired, got.Status)
+	require.JSONEq(t, request, string(got.InputRequests["elicitation-1"]))
+	require.Equal(t, &asksRun, fake.lastInput(mcpwire.GetInputRequestsOperation))
+
+	// tasks/update sends the responses to the same Workflow run.
+	response := json.RawMessage(`{"action":"accept","content":{"name":"Ada"}}`)
+	ack, err := c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{
+		TaskID:         id,
+		InputResponses: map[string]json.RawMessage{"elicitation-1": response},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "complete", ack.(*mcpwire.AckResult).ResultType)
+	require.Equal(t, provideInput{
+		workflowRun:    asksRun,
+		InputResponses: map[string]json.RawMessage{"elicitation-1": response},
+	}, fake.lastInput(mcpwire.ProvideInputOperation))
+
+	// A null response is invalid params. The connector starts no operation.
+	starts := len(fake.starts)
+	_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{TaskID: id, InputResponses: map[string]json.RawMessage{"elicitation-1": json.RawMessage(`null`)}})
+	var nullErr *jsonrpc.Error
+	require.ErrorAs(t, err, &nullErr)
+	require.EqualValues(t, jsonrpc.CodeInvalidParams, nullErr.Code)
+	require.Len(t, fake.starts, starts)
+
+	// Input responses that the handler cannot decode are invalid params.
+	fake.failures = map[string]error{mcpwire.ProvideInputOperation: nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "cannot decode input")}
+	_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{TaskID: id, InputResponses: map[string]json.RawMessage{"elicitation-1": json.RawMessage(`{"action":5}`)}})
+	var rpcErr *jsonrpc.Error
+	require.ErrorAs(t, err, &rpcErr)
+	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
+	fake.failures = nil
+
+	// An input request read that fails leaves the task working, with a
+	// warning.
+	fake.results[mcpwire.GetInputRequestsOperation] = `not json`
+	got, err = c.getTask(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskWorking, got.Status)
+	require.Contains(t, logs.String(), `level=WARN msg="could not read input requests"`)
+
+	// A handler without input operations leaves the task working. Its
+	// NOT_FOUND failure is logged at debug level.
+	delete(fake.results, mcpwire.GetInputRequestsOperation)
+	logs.Reset()
+	got, err = c.getTask(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskWorking, got.Status)
+	require.Empty(t, got.InputRequests)
+	require.Contains(t, logs.String(), `level=DEBUG msg="could not read input requests"`)
+
+	// An operation without a Workflow run cannot take input.
+	slow, err := callWithMeta(t.Context(), c, "slow", tasksMeta())
+	require.NoError(t, err)
+	_, err = c.updateTask(t.Context(), &mcpwire.UpdateTaskParams{TaskID: slow.(*mcpwire.CreateTaskResult).TaskID})
+	require.Equal(t, errNoInput, err)
+}
+
+func TestToolCallRejectsInputOperations(t *testing.T) {
+	t.Parallel()
+
+	c := newConnector(newFakeClient(), Options{})
+	for _, name := range []string{mcpwire.GetInputRequestsOperation, mcpwire.ProvideInputOperation} {
+		_, err := callWithMeta(t.Context(), c, name, nil)
+		var rpcErr *jsonrpc.Error
+		require.ErrorAs(t, err, &rpcErr, name)
+		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
+	}
 }
