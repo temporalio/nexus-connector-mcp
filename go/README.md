@@ -167,6 +167,37 @@ is the Nexus operation ID. `ReturnTaskAfter` sets when the connector returns the
 
 A client without the tasks extension waits for the result.
 
+### Ask for input
+
+A tool backed by a Workflow run can ask the MCP client for input. Create an `Elicitor` in the
+Workflow, then call `Elicit`:
+
+```go
+func BookFlight(ctx workflow.Context, in BookInput) (BookOutput, error) {
+	elicitor, err := nexusmcp.NewElicitor(ctx)
+	if err != nil {
+		return BookOutput{}, err
+	}
+	answer, err := elicitor.Elicit(ctx, &mcp.ElicitParams{
+		Message:         "Which seat do you want?",
+		RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{"seat": map[string]any{"type": "string"}}},
+	})
+	if err != nil || answer.Action != "accept" {
+		return BookOutput{}, err
+	}
+	return book(ctx, in, answer.Content["seat"].(string))
+}
+```
+
+While a request is pending, `tasks/get` returns the status `input_required` with the request in
+`inputRequests`. The client answers with `tasks/update`, and `Elicit` returns the answer. The
+connector reads and answers the requests through the `get_input_requests` and `provide_input`
+operations that `nexusmcp.Register` adds. Each of these calls fails if it takes more than 10
+seconds.
+
+Only clients that declare the tasks extension can answer. Sync operations and operations backed
+only by an Activity cannot ask for input.
+
 ### Authentication
 
 Add authentication, TLS, and rate limiting with your own HTTP middleware around the handler.

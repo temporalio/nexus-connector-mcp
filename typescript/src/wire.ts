@@ -10,6 +10,25 @@
 /** The Nexus operation that returns the MCP tools of a service. */
 export const LIST_TOOLS_OPERATION = 'list_tools';
 
+/**
+ * Returns the pending input requests of the Workflow run behind an operation.
+ * The inbound connector calls it for `tasks/get`.
+ */
+export const GET_INPUT_REQUESTS_OPERATION = 'get_input_requests';
+
+/**
+ * Sends input responses to the Workflow run behind an operation. The inbound
+ * connector calls it for `tasks/update`.
+ */
+export const PROVIDE_INPUT_OPERATION = 'provide_input';
+
+/** The operations of a service that are not tools. */
+export const RESERVED_OPERATIONS: readonly string[] = [
+  LIST_TOOLS_OPERATION,
+  GET_INPUT_REQUESTS_OPERATION,
+  PROVIDE_INPUT_OPERATION,
+];
+
 /** Operation and service names with this prefix are reserved for Temporal. */
 export const RESERVED_PREFIX = '__temporal_';
 

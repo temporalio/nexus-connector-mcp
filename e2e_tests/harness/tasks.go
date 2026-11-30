@@ -42,6 +42,15 @@ type Task struct {
 	TaskID     string              `json:"taskId"`
 	Status     string              `json:"status"`
 	Result     *mcp.CallToolResult `json:"result"`
+	// InputRequests maps a request key to a server-to-client request. It is
+	// set when Status is "input_required".
+	InputRequests map[string]InputRequest `json:"inputRequests"`
+}
+
+// InputRequest is one entry of the inputRequests of a task.
+type InputRequest struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 }
 
 // CallTool sends tools/call. A task result has ResultType "task". A tool
@@ -70,6 +79,20 @@ func (c TaskClient) GetTask(ctx context.Context, taskID string) (Task, error) {
 func (c TaskClient) CancelTask(ctx context.Context, taskID string) error {
 	_, err := c.taskMethod(ctx, "tasks/cancel", taskID)
 	return err
+}
+
+// UpdateTask sends tasks/update with responses to the input requests of the
+// task. responses maps a key of inputRequests to a response. It returns the
+// resultType of the result.
+func (c TaskClient) UpdateTask(ctx context.Context, taskID string, responses any) (string, error) {
+	raw, err := c.call(ctx, "tasks/update", "", map[string]any{"taskId": taskID, "inputResponses": responses})
+	if err != nil {
+		return "", err
+	}
+	var ack struct {
+		ResultType string `json:"resultType"`
+	}
+	return ack.ResultType, json.Unmarshal(raw, &ack)
 }
 
 func (c TaskClient) taskMethod(ctx context.Context, method, taskID string) (Task, error) {

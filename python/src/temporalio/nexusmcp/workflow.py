@@ -17,6 +17,7 @@ from temporalio import workflow
 from temporalio.exceptions import ApplicationError, FailureError, is_cancelled_exception
 from temporalio.nexusmcp._wire import (
     LIST_TOOLS_OPERATION,
+    RESERVED_OPERATIONS,
     RESULT_FORMAT_KEY,
     RESULT_FORMAT_MCP,
 )
@@ -170,7 +171,8 @@ class NexusMCPClient:
             valid tool result, returns a result with ``is_error`` set.
 
         Raises:
-            MCPError: If the name is empty or ``list_tools``. The code is
+            MCPError: If the name is empty or reserved: ``list_tools``,
+                ``get_input_requests``, or ``provide_input``. The code is
                 ``INVALID_PARAMS``.
             ValueError: If nexus_operation_config has an unknown key.
             CancelledError: If the operation or the Workflow is cancelled.
@@ -178,7 +180,7 @@ class NexusMCPClient:
         # TODO(long-nt-tran): cache the list_tools result and check the name
         # against it, so call_tool can start only the operations that
         # list_tools returns.
-        if not name or name == LIST_TOOLS_OPERATION:
+        if not name or name in RESERVED_OPERATIONS:
             raise MCPError(types.INVALID_PARAMS, f"Unknown tool {name!r}")
         config = self._operation_config(nexus_operation_config)
         try:

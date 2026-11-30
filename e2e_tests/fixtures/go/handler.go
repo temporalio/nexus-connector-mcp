@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/temporalio/nexus-connector-mcp/go/nexusmcp"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -21,6 +22,15 @@ import (
 )
 
 const (
+	// ElicitService is a Nexus service of the Go handler with one tool,
+	// ElicitTool. Only the Go handler has it, so the contract service stays
+	// the same in every language.
+	ElicitService = "elicit"
+	// ElicitTool runs ElicitWorkflow. It asks the MCP client for an answer,
+	// then returns the answer.
+	ElicitTool = "ask"
+	// ElicitWorkflowName is the name of ElicitWorkflow.
+	ElicitWorkflowName = "ElicitWorkflow"
 	// DuplicateToolsService is a Nexus service whose list_tools returns the
 	// same tool name twice.
 	DuplicateToolsService = "duplicate_tools"
@@ -51,6 +61,44 @@ const (
 	// the tools.
 	listToolsOperation = "list_tools"
 )
+
+// ElicitOutput is the output of ElicitTool: the elicitation result.
+type ElicitOutput struct {
+	Action  string         `json:"action"`
+	Content map[string]any `json:"content,omitempty"`
+}
+
+// ElicitWorkflow asks the MCP client for an answer to in.Message, then returns
+// the result.
+func ElicitWorkflow(ctx workflow.Context, in contract.Input) (ElicitOutput, error) {
+	elicitor, err := nexusmcp.NewElicitor(ctx)
+	if err != nil {
+		return ElicitOutput{}, err
+	}
+	result, err := elicitor.Elicit(ctx, &mcp.ElicitParams{
+		Message: in.Message,
+		RequestedSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"answer": map[string]any{"type": "string"}},
+			"required":   []string{"answer"},
+		},
+	})
+	if err != nil {
+		return ElicitOutput{}, err
+	}
+	return ElicitOutput{Action: result.Action, Content: result.Content}, nil
+}
+
+// newElicitService returns ElicitService.
+func newElicitService() (*nexus.Service, error) {
+	ask := temporalnexus.NewWorkflowRunOperation(ElicitTool, ElicitWorkflow,
+		func(_ context.Context, _ contract.Input, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+			return client.StartWorkflowOptions{ID: opts.RequestID}, nil
+		})
+	service := nexus.NewService(ElicitService)
+	err := nexusmcp.Register(service, nexusmcp.Tool(ask, nexusmcp.ToolOptions{Description: "Ask the MCP client for an answer."}))
+	return service, err
+}
 
 // newToolListServices returns the services that the tool-list handler
 // serves, and SlowToolsService. Their list_tools operations are plain sync
@@ -207,15 +255,22 @@ func newContractService(taskQueue string) (*nexus.Service, error) {
 	return service, err
 }
 
-// StartHandler starts a Worker for the contract service on taskQueue, and the KeeperWorkflow that the update operation targets. The
+// StartHandler starts a Worker for the contract service and ElicitService on
+// taskQueue, and the KeeperWorkflow that the update operation targets. The
 // returned function stops the Worker.
 func StartHandler(ctx context.Context, c client.Client, taskQueue string) (func(), error) {
 	service, err := newContractService(taskQueue)
 	if err != nil {
 		return nil, err
 	}
+	elicitService, err := newElicitService()
+	if err != nil {
+		return nil, err
+	}
 	w := worker.New(c, taskQueue, worker.Options{})
 	w.RegisterNexusService(service)
+	w.RegisterNexusService(elicitService)
+	w.RegisterWorkflowWithOptions(ElicitWorkflow, workflow.RegisterOptions{Name: ElicitWorkflowName})
 	w.RegisterWorkflowWithOptions(EchoWorkflow, workflow.RegisterOptions{Name: contract.EchoWorkflowName})
 	w.RegisterWorkflowWithOptions(KeeperWorkflow, workflow.RegisterOptions{Name: contract.KeeperWorkflowName})
 	w.RegisterWorkflowWithOptions(SlowWorkflow, workflow.RegisterOptions{Name: contract.SlowWorkflowName})
