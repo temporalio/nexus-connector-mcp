@@ -275,6 +275,15 @@ def call_tool_activity(upstream: Upstream) -> Callable[..., Awaitable[dict[str, 
             # Cancellation skips classification.
             if not isinstance(leaf, Exception) or is_cancelled_exception(leaf):
                 raise leaf from None
+            # The log has the error type, so operators can find the cause. It
+            # leaves out the error message, for the reason below. The Activity
+            # logger adds the Activity details to the log.
+            activity.logger.warning(
+                "Upstream MCP tool call failed for service %s, tool %s: %s",
+                upstream.service,
+                call.tool,
+                type(leaf).__name__,
+            )
             # The failure holds only the type. Upstream messages, response
             # bodies, and URLs can hold private data, and Temporal records the
             # failure. The failure does not retry, because the proxy cannot tell

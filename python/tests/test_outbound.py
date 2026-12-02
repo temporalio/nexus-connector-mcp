@@ -441,7 +441,9 @@ async def test_activity_sends_empty_content_array() -> None:
         RuntimeError("private"),
     ],
 )
-async def test_activity_failures_hold_only_the_type(failure: Exception) -> None:
+async def test_activity_failures_hold_only_the_type(
+    failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
     fake, _, plugin = setup_proxy()
     fake.error = failure
     with pytest.raises(ApplicationError) as err:
@@ -449,6 +451,11 @@ async def test_activity_failures_hold_only_the_type(failure: Exception) -> None:
     assert err.value.type == "UpstreamError"
     assert err.value.non_retryable
     assert "private" not in str(err.value)
+    # The log has the error type of the first leaf and leaves out the error
+    # message.
+    leaf = failure.exceptions[0] if isinstance(failure, ExceptionGroup) else failure
+    assert type(leaf).__name__ in caplog.text
+    assert "private" not in caplog.text
 
 
 async def test_activity_rejects_incomplete_results() -> None:
