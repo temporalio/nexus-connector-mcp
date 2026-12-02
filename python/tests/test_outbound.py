@@ -42,6 +42,7 @@ from temporalio.nexusmcp.outbound import (  # pyright: ignore[reportPrivateUsage
     _nexus_handler,
     _tool_cache,
 )
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 
@@ -184,7 +185,13 @@ class Input:
 
 def nexus_client() -> tuple[Any, Any]:
     """Return a TemporalNexusClient double and its Activity handle."""
-    handle = SimpleNamespace(result=AsyncMock(return_value="earlier result"))
+    # By default, no Activity has the ID of the call.
+    handle = SimpleNamespace(
+        result=AsyncMock(return_value="earlier result"),
+        describe=AsyncMock(
+            side_effect=RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+        ),
+    )
     client = SimpleNamespace(
         client=SimpleNamespace(
             get_activity_handle=MagicMock(return_value=handle),
@@ -302,7 +309,9 @@ async def test_tool_cache_follows_changes_and_keeps_list_on_failure() -> None:
     await c.list_tools()
     assert fake.entered == entered
     assert (await c.find_tool("c"))["name"] == "c"
-    with pytest.raises(_tool_cache.ToolNotFoundError):
+    # The backoff skips the refresh, so a tool that is not in the cache can be
+    # new upstream. It is unavailable, not unknown.
+    with pytest.raises(_tool_cache.ToolListUnavailableError):
         await c.find_tool("a")
     assert fake.entered == entered
 
@@ -491,6 +500,25 @@ async def test_unknown_tool_and_missing_discovery() -> None:
     client.start_activity.assert_not_called()
 
 
+async def test_removed_tool_reattaches_to_earlier_start() -> None:
+    # The upstream does not list the tool, but the call has an Activity from
+    # an earlier start. The retried start reattaches to it.
+    _, _, plugin = setup_proxy()
+    client, handle = nexus_client()
+    handle.describe.side_effect = None
+    result = await start_tool(plugin, client, {}, "removed")
+    assert result == TemporalOperationResult[Any].async_token("token")
+    assert client.start_activity.call_args.kwargs["id"].endswith("-removed-r1")
+
+    # A failed check is retryable, because the tool can have an Activity.
+    client, handle = nexus_client()
+    handle.describe.side_effect = RPCError("down", RPCStatusCode.UNAVAILABLE, b"")
+    with pytest.raises(nexusrpc.HandlerError) as err:
+        await start_tool(plugin, client, {}, "removed")
+    assert err.value.type == nexusrpc.HandlerErrorType.UNAVAILABLE
+    client.start_activity.assert_not_called()
+
+
 async def test_cache_hit_makes_no_upstream_call_and_miss_refreshes_once() -> None:
     fake, _, plugin = setup_proxy()
     await tool_cache(plugin).refresh()
@@ -502,6 +530,50 @@ async def test_cache_hit_makes_no_upstream_call_and_miss_refreshes_once() -> Non
     fake.tools.append(Tool(name="c", input_schema={"type": "object"}))
     await start_tool(plugin, client, {}, "c")
     assert fake.entered == 2
+
+
+async def test_new_tool_is_unavailable_until_discovery_recovers() -> None:
+    server = MCPServer("upstream")
+
+    @server.tool()
+    def a() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "a"
+
+    connection = {"offline": False}
+
+    def client_factory() -> Client:
+        if connection["offline"]:
+            raise OSError("offline")
+        return Client(server)
+
+    upstream = Upstream(service="weather", client_factory=client_factory)
+    plugin = MCPProxyPlugin(options=Options(upstreams=[upstream]))
+    client, _ = nexus_client()
+    await start_tool(plugin, client, {})
+
+    # The upstream adds a tool while discovery fails. The first call refreshes
+    # and fails. The second call is in the backoff, so it skips the refresh.
+    # Neither call can tell the new tool from an unknown one.
+    @server.tool()
+    def b() -> str:  # pyright: ignore[reportUnusedFunction]
+        return "b"
+
+    connection["offline"] = True
+    for _ in range(2):
+        with pytest.raises(nexusrpc.HandlerError) as err:
+            await start_tool(plugin, client, {}, "b")
+        assert err.value.type == nexusrpc.HandlerErrorType.UNAVAILABLE
+        assert err.value.retryable
+
+    # Discovery recovers after the backoff. The new tool starts, and a tool
+    # that the fresh list does not have is not found.
+    connection["offline"] = False
+    tool_cache(plugin)._next_discovery_at = 0.0  # pyright: ignore[reportPrivateUsage]
+    await start_tool(plugin, client, {}, "b")
+    assert client.start_activity.call_count == 2
+    with pytest.raises(nexusrpc.HandlerError) as err:
+        await start_tool(plugin, client, {}, "missing")
+    assert err.value.type == nexusrpc.HandlerErrorType.NOT_FOUND
 
 
 async def test_tool_call_fills_an_empty_cache() -> None:
