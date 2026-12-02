@@ -16,7 +16,7 @@ _MAX_DISCOVERY_BACKOFF = 60.0
 
 
 class ToolListUnavailableError(Exception):
-    """Discovery never succeeded."""
+    """The proxy has no current tool list to answer from."""
 
     def __init__(self) -> None:
         """Create the error."""
@@ -61,19 +61,19 @@ class ToolCache:
         # the same list until the upstream changes.
         self._invalid = False
 
-    async def refresh(self) -> None:
+    async def refresh(self) -> bool:
         """Read all tool-list pages of the upstream.
 
-        It replaces the tool list only when discovery succeeds. After a
-        failure, it backs off with jitter, and calls during the backoff return
-        without discovery. The caller sets the deadline. Concurrent callers run
+        It replaces the tool list only when discovery succeeds, and then
+        returns True. After a failure, it backs off with jitter, and calls
+        during the backoff return False without discovery. The caller sets the deadline. Concurrent callers run
         their own discovery, and the last one to finish sets the tool list.
         """
         # TODO(long-nt-tran): share 1 list_tools call across callers, like Go's
         # singleflight. Need to be careful which calls we can optimize away and
         # which we always wanna reach upstream for.
         if time.monotonic() < self._next_discovery_at:
-            return
+            return False
         try:
             tools = await list_tools(self.upstream)
         except Exception as err:
@@ -84,15 +84,16 @@ class ToolCache:
         self.tools = tools
         self._invalid = False
         self._next_discovery_at = self._backoff = 0.0
+        return True
 
-    async def refresh_and_log(self) -> None:
-        """Run refresh and log a failure.
+    async def refresh_and_log(self) -> bool:
+        """Run refresh and log a failure. Return True if discovery succeeded.
 
         The log leaves out the error message, because upstream errors can hold
         credentials and private URLs. The log has the error type.
         """
         try:
-            await self.refresh()
+            return await self.refresh()
         # Any upstream error keeps the last successful tool list.
         except Exception as err:  # noqa: BLE001
             # The Temporal Nexus logger adds the service and operation to the
@@ -102,6 +103,7 @@ class ToolCache:
                 self.upstream.service,
                 type(err).__name__,
             )
+            return False
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """Run discovery and return the last successful tool list.
@@ -119,22 +121,28 @@ class ToolCache:
         """Return the named tool.
 
         A cache hit makes no upstream call. A cache miss refreshes the cache
-        once.
+        once. Only the tool list of a successful refresh shows that the
+        upstream has no such tool. An older list can miss a tool that is new
+        upstream, so a name that is not in it is unavailable, not unknown.
 
         Raises:
             ToolListInvalidError: If discovery never succeeded, and the last
                 discovery got an invalid tool list.
             ToolListUnavailableError: If discovery never succeeded for another
-                reason.
-            ToolNotFoundError: If the upstream has no such tool.
+                reason, or the refresh failed or was skipped and the last
+                successful tool list does not have the tool.
+            ToolNotFoundError: If the tool list of the refresh does not have
+                the tool.
         """
         if self.tools is not None and name in self.tools:
             return self.tools[name]
-        await self.refresh_and_log()
+        discovered = await self.refresh_and_log()
         tools = self._discovered()
-        if name not in tools:
-            raise ToolNotFoundError()
-        return tools[name]
+        if name in tools:
+            return tools[name]
+        if not discovered:
+            raise ToolListUnavailableError()
+        raise ToolNotFoundError()
 
     def _discovered(self) -> dict[str, dict[str, Any]]:
         """Return the last successful tool list.

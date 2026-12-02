@@ -30,6 +30,7 @@ from temporalio import activity
 from temporalio.client import (
     ActivityFailureError,
     ActivityHandle,
+    Client,
 )
 from temporalio.common import (
     ActivityIDConflictPolicy,
@@ -48,6 +49,7 @@ from temporalio.nexus import (
     temporal_operation,
 )
 from temporalio.nexus import info as nexus_info
+from temporalio.service import RPCError, RPCStatusCode
 
 from ._config import (
     LIST_TOOLS_OPERATION,
@@ -159,7 +161,10 @@ async def _start_tool(
 
     The tool must be in the tool cache. A cache miss refreshes the cache once,
     because the tool can be new upstream, or this Worker has not listed the
-    tools yet. A cache hit makes no upstream call.
+    tools yet. A cache hit makes no upstream call. A tool that is not found can
+    still have an Activity from an earlier start of this call, for example if
+    the upstream removed the tool after that start. The retried start then
+    reattaches to that Activity.
     """
     name = ctx.operation
     if not is_tool_name(name):
@@ -174,15 +179,23 @@ async def _start_tool(
             "tool arguments must be a JSON object",
             type=nexusrpc.HandlerErrorType.BAD_REQUEST,
         )
+    activity_id = _activity_id(nexus_info().endpoint, ctx.service, name, ctx.request_id)
     try:
         await cache.find_tool(name)
     except ToolNotFoundError as err:
-        raise nexusrpc.HandlerError(
-            str(err), type=nexusrpc.HandlerErrorType.NOT_FOUND
-        ) from None
+        try:
+            exists = await _activity_exists(client.client, activity_id)
+        except RPCError as rpc_err:
+            raise nexusrpc.HandlerError(
+                f"cannot check for an earlier start of the tool call: {rpc_err}",
+                type=nexusrpc.HandlerErrorType.UNAVAILABLE,
+            ) from None
+        if not exists:
+            raise nexusrpc.HandlerError(
+                str(err), type=nexusrpc.HandlerErrorType.NOT_FOUND
+            ) from None
     except (ToolListInvalidError, ToolListUnavailableError) as err:
         raise _discovery_error(err) from None
-    activity_id = _activity_id(nexus_info().endpoint, ctx.service, name, ctx.request_id)
     options: dict[str, Any] = {
         "id": activity_id,
         "start_to_close_timeout": _DEFAULT_START_TO_CLOSE_TIMEOUT,
@@ -199,6 +212,17 @@ async def _start_tool(
         # A retried start of an Activity that already closed. Return its
         # outcome.
         return await _closed_result(client.client.get_activity_handle(activity_id))
+
+
+async def _activity_exists(client: Client, activity_id: str) -> bool:
+    """Report whether the Activity with ID activity_id exists."""
+    try:
+        await client.get_activity_handle(activity_id).describe()
+    except RPCError as err:
+        if err.status == RPCStatusCode.NOT_FOUND:
+            return False
+        raise
+    return True
 
 
 def _discovery_error(
