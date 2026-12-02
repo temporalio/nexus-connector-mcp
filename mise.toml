@@ -8,7 +8,7 @@ pnpm = "10.27.0"  # Keep in sync with packageManager in typescript/package.json.
 
 [env]
 # The SDK wheel owns the temporalio package. An editable install cannot add
-# temporalio.nexus_mcp to it, so uv installs the Python package as a wheel.
+# temporalio.nexusmcp to it, so uv installs the Python package as a wheel.
 UV_NO_EDITABLE = "1"
 
 ################################################################################

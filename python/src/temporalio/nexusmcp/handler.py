@@ -41,7 +41,7 @@ def service_handler(
         The service handler class, or a decorator that returns it.
     """
     raise NotImplementedError(
-        "temporalio.nexus_mcp.handler.service_handler is not implemented"
+        "temporalio.nexusmcp.handler.service_handler is not implemented"
     )
 
 
@@ -67,4 +67,4 @@ def tool(
     Returns:
         A decorator that marks the operation.
     """
-    raise NotImplementedError("temporalio.nexus_mcp.handler.tool is not implemented")
+    raise NotImplementedError("temporalio.nexusmcp.handler.tool is not implemented")

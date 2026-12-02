@@ -1,7 +1,7 @@
 [project]
 name = "temporalio-nexus-mcp"
 version = "0.0.0"  # Development placeholder. Release tooling sets the published version.
-description = "Expose Temporal Nexus operations as MCP tools and proxy upstream MCP servers through Temporal (temporalio.nexus_mcp)"
+description = "Expose Temporal Nexus operations as MCP tools and proxy upstream MCP servers through Temporal (temporalio.nexusmcp)"
 authors = [{ name = "Temporal Technologies Inc", email = "sdk@temporal.io" }]
 requires-python = ">=3.11"
 readme = "README.md"
@@ -31,7 +31,7 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 # src/temporalio must not contain __init__.py. The SDK wheel owns the temporalio package.
-module-name = "temporalio.nexus_mcp"
+module-name = "temporalio.nexusmcp"
 
 [dependency-groups]
 dev = [
@@ -66,7 +66,7 @@ target-version = "py311"
 src = [".", "src"]
 
 [tool.ruff.lint.isort]
-# The SDK owns the top-level temporalio package. This project owns temporalio.nexus_mcp.
+# The SDK owns the top-level temporalio package. This project owns temporalio.nexusmcp.
 known-first-party = ["temporalio", "tests"]
 
 [tool.mypy]

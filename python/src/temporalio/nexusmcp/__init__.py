@@ -1,9 +1,9 @@
 """Expose Temporal Nexus operations as MCP tools.
 
 This module is safe to import in Workflow code. Handler APIs are in
-:mod:`temporalio.nexus_mcp.handler`. The Workflow client is in
-:mod:`temporalio.nexus_mcp.workflow`. The upstream MCP proxy is in
-:mod:`temporalio.nexus_mcp.outbound`.
+:mod:`temporalio.nexusmcp.handler`. The Workflow client is in
+:mod:`temporalio.nexusmcp.workflow`. The upstream MCP proxy is in
+:mod:`temporalio.nexusmcp.outbound`.
 """
 
 from typing import TypeVar
@@ -24,4 +24,4 @@ def service(cls: ServiceT) -> ServiceT:
     Returns:
         The service definition with a ``list_tools`` operation.
     """
-    raise NotImplementedError("temporalio.nexus_mcp.service is not implemented")
+    raise NotImplementedError("temporalio.nexusmcp.service is not implemented")

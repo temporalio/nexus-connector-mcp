@@ -24,7 +24,7 @@
 | `go/inbound`  | `NewServer`: returns an MCP server that maps MCP requests to Nexus.        |
 | `go/outbound` | `NewPlugin`: Worker plugin that proxies upstream MCP servers.              |
 | `go/handler`  | `Tool`, `Register`: mark Nexus operations as MCP tools.                    |
-| `python/`     | `temporalio-nexus-mcp`. Source is in `python/src/temporalio/nexus_mcp`.    |
+| `python/`     | `temporalio-nexus-mcp`. Source is in `python/src/temporalio/nexusmcp`.    |
 | `typescript/` | `@temporalio/nexus-mcp`. Source is in `typescript/src`.                    |
 
 Each language directory is a separate package with its own lockfile. The root `mise.toml` pins the
@@ -68,8 +68,8 @@ cd python && uv run pytest tests/test_stubs.py -k proxy
 - The SDK wheel owns the `temporalio` package. Do not add `__init__.py` to `python/src/temporalio`.
 - uv installs this package as a wheel, not in editable mode. The root `mise.toml` sets
   `UV_NO_EDITABLE=1`. Run Python commands through `mise run` or from a shell with mise activated.
-- `temporalio.nexus_mcp` and `temporalio.nexus_mcp.workflow` must stay safe to import in Workflow
-  code. Put handler-only imports in `temporalio.nexus_mcp.handler`.
+- `temporalio.nexusmcp` and `temporalio.nexusmcp.workflow` must stay safe to import in Workflow
+  code. Put handler-only imports in `temporalio.nexusmcp.handler`.
 - Type checkers: pyright, mypy, and basedpyright (`python/basedpyrightconfig.json`). Docstrings use
   the Google convention.
 

@@ -19,7 +19,7 @@ to MCP servers with Temporal Nexus acting as the durable transport under the hoo
 | Directory | Package | Contents |
 | --- | --- | --- |
 | [`go/`](go) | `github.com/temporalio/nexus-connector-mcp/go` | Inbound connector, Authoring helpers, Workflow client, upstream MCP proxy Worker plugin. |
-| [`python/`](python) | `temporalio-nexus-mcp` (`temporalio.nexus_mcp`) | Authoring helpers, Workflow client, upstream MCP proxy Worker plugin. |
+| [`python/`](python) | `temporalio-nexus-mcp` (`temporalio.nexusmcp`) | Authoring helpers, Workflow client, upstream MCP proxy Worker plugin. |
 | [`typescript/`](typescript) | `@temporalio/nexus-mcp` | Authoring helpers, Workflow client. |
 
 AI SDK bindings for in-workflow MCP clients to reach a Nexus-backed MCP server will live in [temporalio/ai-integrations](https://github.com/temporalio/ai-integrations).
