@@ -410,7 +410,8 @@ func TestServerOverMCPClient(t *testing.T) {
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "lookup", Arguments: map[string]any{"q": "x"}})
 	require.NoError(t, err)
 	require.False(t, result.IsError)
-	require.Equal(t, map[string]any{"answer": float64(42)}, result.StructuredContent)
+	// The go-sdk client decodes structured content numbers as json.Number.
+	require.Equal(t, map[string]any{"answer": json.Number("42")}, result.StructuredContent)
 
 	failed, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "fails"})
 	require.NoError(t, err)
