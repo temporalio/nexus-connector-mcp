@@ -13,9 +13,11 @@ import httpx2
 import nexusrpc
 import pytest
 from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     CONNECTION_CLOSED,
+    INTERNAL_ERROR,
     INVALID_PARAMS,
     CallToolResult,
     ImageContent,
@@ -417,6 +419,7 @@ async def test_activity_sends_empty_content_array() -> None:
         (FileNotFoundError("private-path"), "ProxyConfigurationError", False),
         (MCPError(CONNECTION_CLOSED, "private"), "UpstreamConnectionError", True),
         (MCPError(INVALID_PARAMS, "private"), "UpstreamProtocolError", False),
+        (MCPError(INTERNAL_ERROR, "private"), "UpstreamError", False),
         (ConnectionResetError("private"), "UpstreamConnectionError", True),
         (httpx2.ConnectError("private"), "UpstreamConnectionError", True),
         (
@@ -458,7 +461,8 @@ async def test_activity_failures_hold_only_the_type(
     ],
 )
 async def test_http_status_classification(status: int, failure_type: str) -> None:
-    request = httpx2.Request("POST", "https://upstream.example.com/mcp?token=private")
+    # The SSE transport raises HTTPStatusError with the status.
+    request = httpx2.Request("GET", "https://upstream.example.com/mcp?token=private")
     response = httpx2.Response(status, headers={"Retry-After": "120"}, request=request)
     fake, _, plugin = setup_proxy()
     fake.error = httpx2.HTTPStatusError("private", request=request, response=response)
@@ -468,6 +472,26 @@ async def test_http_status_classification(status: int, failure_type: str) -> Non
     assert err.value.non_retryable
     assert err.value.next_retry_delay is None
     assert "private" not in str(err.value)
+
+
+@pytest.mark.parametrize("status", [401, 503])
+async def test_streamable_http_error_status_is_upstream_error(status: int) -> None:
+    # The real streamable HTTP client drops the status of an error response
+    # without a JSON-RPC error body.
+    def client_factory() -> Client:
+        http = httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda _: httpx2.Response(status))
+        )
+        return Client(
+            streamable_http_client("http://upstream.example.com/mcp", http_client=http)
+        )
+
+    upstream = Upstream(service="weather", client_factory=client_factory)
+    plugin = MCPProxyPlugin(options=Options(upstreams=[upstream]))
+    with pytest.raises(ApplicationError) as err:
+        await activity_env().run(call_fn(plugin), call_tool_input())
+    assert err.value.type == "UpstreamError"
+    assert err.value.non_retryable
 
 
 async def test_activity_rejects_incomplete_results() -> None:
