@@ -7,17 +7,24 @@ this module.
 
 from typing import Any
 
-from mcp.types import Tool
-
 from ._config import Upstream, is_tool_name
+
+
+class InvalidToolListError(Exception):
+    """An upstream tool list that the proxy cannot use.
+
+    A retry gets the same list until the upstream changes, so the handler
+    does not retry it.
+    """
 
 
 async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
     """Read all tool-list pages of the upstream using the MCP SDK.
 
     Raises:
-        ValueError: If the upstream returns an empty or reserved tool name, or
-            the same tool name more than once.
+        InvalidToolListError: If the upstream returns an empty or reserved
+            tool name, the same tool name more than once, or a cursor that it
+            returned before.
     """
     tools: dict[str, dict[str, Any]] = {}
     # Get a session to the upstream MCP server through the provided client
@@ -26,21 +33,22 @@ async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
     # long-lived.
     async with upstream.client_factory() as client:
         cursor: str | None = None
+        # A cursor that repeats would make the loop read pages forever.
+        seen_cursors: set[str] = set()
         # We use the MCP SDK's list_tools(...) with cache_mode="bypass", which:
         # - skips the MCP client cache, and
         # - reads one page of the upstream MCP server's tools via a
         #   "tools/list" call. The loop reads every page.
         while True:
             page = await client.list_tools(cursor=cursor, cache_mode="bypass")
-            for value in page.tools:
-                tool = Tool.model_validate(value)
+            for tool in page.tools:
                 if not is_tool_name(tool.name):
-                    raise ValueError(
+                    raise InvalidToolListError(
                         "upstream returned an empty or reserved tool name: "
                         f"{tool.name!r}"
                     )
                 if tool.name in tools:
-                    raise ValueError(
+                    raise InvalidToolListError(
                         f"upstream returned tool {tool.name!r} more than once"
                     )
                 tools[tool.name] = tool.model_dump(
@@ -49,3 +57,8 @@ async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
             cursor = page.next_cursor
             if not cursor:
                 return tools
+            if cursor in seen_cursors:
+                raise InvalidToolListError(
+                    f"upstream returned cursor {cursor!r} more than once"
+                )
+            seen_cursors.add(cursor)

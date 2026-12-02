@@ -41,6 +41,7 @@ class FakeUpstream:
             Tool(name="b", input_schema={"type": "object"}),
         ]
         self.error: BaseException | None = None
+        self.repeat_cursor = False
         self.entered = 0
 
     async def list_tools(
@@ -49,6 +50,8 @@ class FakeUpstream:
         assert cache_mode == "bypass"
         if self.error:
             raise self.error
+        if self.repeat_cursor:
+            return ListToolsResult(tools=[], next_cursor="page-2")
         if cursor is None:
             return ListToolsResult(tools=self.tools[:1], next_cursor="page-2")
         return ListToolsResult(tools=self.tools[1:])
@@ -183,16 +186,33 @@ async def test_list_tools_calls_the_upstream_each_time() -> None:
 async def test_list_tools_rejects_bad_lists(tools: list[Tool]) -> None:
     fake, _, plugin = setup_proxy()
     fake.tools = tools
+    await assert_invalid_tool_list(plugin)
+
+
+async def test_list_tools_rejects_a_repeated_cursor() -> None:
+    fake, _, plugin = setup_proxy()
+    fake.repeat_cursor = True
+    await assert_invalid_tool_list(plugin)
+
+
+async def assert_invalid_tool_list(plugin: MCPProxyPlugin) -> None:
     with pytest.raises(nexusrpc.HandlerError) as err:
         await list_tools(plugin)
-    assert err.value.type == nexusrpc.HandlerErrorType.UNAVAILABLE
+    assert err.value.type == nexusrpc.HandlerErrorType.INTERNAL
+    assert not err.value.retryable
 
 
-async def test_list_tools_failure_is_unavailable_and_hides_the_error() -> None:
+async def test_list_tools_failure_is_unavailable_and_hides_the_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     fake, _, plugin = setup_proxy()
     fake.error = OSError("private-token")
     with pytest.raises(nexusrpc.HandlerError) as err:
         await list_tools(plugin)
     assert err.value.type == nexusrpc.HandlerErrorType.UNAVAILABLE
+    assert err.value.retryable
     assert "private" not in str(err.value)
     assert err.value.__cause__ is None
+    # The log has the error type and leaves out the error message.
+    assert "OSError" in caplog.text
+    assert "private" not in caplog.text

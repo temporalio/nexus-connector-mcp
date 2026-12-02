@@ -17,7 +17,7 @@ import nexusrpc.handler
 from temporalio import nexus
 
 from ._config import LIST_TOOLS_OPERATION, Upstream
-from ._mcp_client import list_tools
+from ._mcp_client import InvalidToolListError, list_tools
 
 
 def service_handler(upstream: Upstream) -> object:
@@ -40,9 +40,10 @@ def service_handler(upstream: Upstream) -> object:
 async def _handle_list_tools(upstream: Upstream) -> list[dict[str, Any]]:
     """Run discovery for each call.
 
-    A failure gives an unavailable handler error. The log and the error leave
-    out the cause, because upstream errors can hold credentials and private
-    URLs.
+    An invalid tool list gives a non-retryable internal handler error. Any
+    other failure gives an unavailable handler error. The log and the error
+    leave out the cause, because upstream errors can hold credentials and
+    private URLs. The log has the error type.
 
     Raises:
         nexusrpc.HandlerError: If the upstream call fails.
@@ -51,13 +52,28 @@ async def _handle_list_tools(upstream: Upstream) -> list[dict[str, Any]]:
     # calling upstream (similar to what MCP SDK does).
     try:
         return list((await list_tools(upstream)).values())
-    # Any upstream error makes the tool list unavailable.
-    except Exception:  # noqa: BLE001
-        # The Temporal Nexus logger adds the service and operation to the log.
-        nexus.logger.warning(
-            "Could not discover upstream MCP tools for service %s", upstream.service
-        )
+    except InvalidToolListError as err:
+        _log_discovery_failure(upstream, err)
+        # A retry gets the same list until the upstream changes. The caller
+        # can call list_tools again after that.
+        raise nexusrpc.HandlerError(
+            "upstream tool list is not valid",
+            type=nexusrpc.HandlerErrorType.INTERNAL,
+            retryable_override=False,
+        ) from None
+    # Any other upstream error makes the tool list unavailable.
+    except Exception as err:  # noqa: BLE001
+        _log_discovery_failure(upstream, err)
         raise nexusrpc.HandlerError(
             "upstream tool list is not available",
             type=nexusrpc.HandlerErrorType.UNAVAILABLE,
         ) from None
+
+
+def _log_discovery_failure(upstream: Upstream, err: Exception) -> None:
+    # The Temporal Nexus logger adds the service and operation to the log.
+    nexus.logger.warning(
+        "Could not discover upstream MCP tools for service %s: %s",
+        upstream.service,
+        type(err).__name__,
+    )
