@@ -3,7 +3,7 @@ module github.com/temporalio/nexus-connector-mcp/go
 go 1.26.0
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nexus-rpc/sdk-go v0.7.0
 	github.com/stretchr/testify v1.12.1
 	go.temporal.io/api v1.64.3
