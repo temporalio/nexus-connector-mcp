@@ -24,7 +24,7 @@ import nexusrpc
 import nexusrpc.handler
 import pydantic
 from mcp.shared.exceptions import MCPError
-from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT
+from mcp.types import CONNECTION_CLOSED, INTERNAL_ERROR, REQUEST_TIMEOUT
 
 from temporalio import activity, nexus
 from temporalio.client import (
@@ -379,7 +379,19 @@ def _default_classification(err: BaseException) -> FailureClassification:
     if isinstance(err, MCPError):
         if err.error.code in (CONNECTION_CLOSED, REQUEST_TIMEOUT):
             return FailureClassification(_FAILURE_CONNECTION, True)
+        if err.error.code == INTERNAL_ERROR:
+            # The streamable HTTP client turns an HTTP error status without a
+            # JSON-RPC error body into INTERNAL_ERROR, and drops the status. A
+            # 401 and a 503 then look the same. The failure does not retry,
+            # because a retried authentication failure would run until the
+            # operation times out.
+            #
+            # TODO(long-nt-tran): classify by HTTP status when the MCP SDK keeps
+            # it: https://github.com/modelcontextprotocol/python-sdk/issues/3857
+            return FailureClassification(_FAILURE_OTHER, False)
         return FailureClassification(_FAILURE_PROTOCOL, False)
+    # The SSE transport, and the GET streams of the streamable HTTP transport,
+    # raise HTTPStatusError with the status.
     if isinstance(err, httpx2.HTTPStatusError):
         status = err.response.status_code
         if status in (401, 403):
