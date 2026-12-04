@@ -302,6 +302,7 @@ def test_activity_options_defaults_and_overrides() -> None:
     options_for = _nexus_handler._activity_options_for  # pyright: ignore[reportPrivateUsage]
     assert options_for(upstream, "b", None, "id") == {
         "start_to_close_timeout": timedelta(minutes=1),
+        "retry_policy": RetryPolicy(maximum_attempts=1),
         "id": "id",
         "id_conflict_policy": ActivityIDConflictPolicy.USE_EXISTING,
         "id_reuse_policy": ActivityIDReusePolicy.REJECT_DUPLICATE,
@@ -317,24 +318,44 @@ def test_activity_options_defaults_and_overrides() -> None:
 def test_none_override_uses_defaults() -> None:
     _, upstream, _ = setup_proxy(
         activity_options_overrides={
-            "a": {"start_to_close_timeout": None, "retry_policy": None}
+            "a": {
+                "start_to_close_timeout": None,
+                "retry_policy": None,
+                "priority": None,
+                "heartbeat_timeout": None,
+            }
         }
     )
+    assert upstream.activity_options_overrides["a"] == {}
     options = _nexus_handler._activity_options_for(  # pyright: ignore[reportPrivateUsage]
         upstream, "a", {"destructiveHint": True}, "id"
     )
     assert options["start_to_close_timeout"] == timedelta(minutes=1)
     assert options["retry_policy"].maximum_attempts == 1
+    assert "priority" not in options
+    assert "heartbeat_timeout" not in options
+
+
+def test_zero_timeout_override_uses_default() -> None:
+    _, upstream, _ = setup_proxy(
+        activity_options_overrides={"a": {"start_to_close_timeout": timedelta(0)}}
+    )
+    options = _nexus_handler._activity_options_for(  # pyright: ignore[reportPrivateUsage]
+        upstream, "a", None, "id"
+    )
+    assert options["start_to_close_timeout"] == timedelta(minutes=1)
 
 
 @pytest.mark.parametrize(
     ("annotations", "attempts"),
     [
+        (None, 1),
+        ({}, 1),
         ({"destructiveHint": True}, 1),
+        ({"destructiveHint": False}, 1),
+        ({"readOnlyHint": True}, None),
+        ({"idempotentHint": True}, None),
         ({"destructiveHint": True, "idempotentHint": True}, None),
-        ({"destructiveHint": True, "readOnlyHint": True}, None),
-        ({}, None),
-        (None, None),
     ],
 )
 def test_annotations_select_retry_policy(
