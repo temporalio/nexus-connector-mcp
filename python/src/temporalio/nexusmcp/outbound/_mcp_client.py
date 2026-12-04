@@ -5,9 +5,20 @@ Nexus handler delegates interfacing with the upstream MCP server to
 this module.
 """
 
+import asyncio
 from typing import Any
 
 from ._config import Upstream, is_tool_name
+
+# Marks a Nexus operation result that is already an MCP tool result.
+#
+# call_tool sets this key to "mcp" in the _meta of the upstream tool result and
+# returns the result. The inbound connector and the Workflow client check for
+# the key, remove it, and return the result as the upstream server sent it, with
+# its content, _meta, and isError. They wrap any other result in a new MCP tool
+# result.
+_RESULT_FORMAT_KEY = "io.temporal/resultFormat"
+_RESULT_FORMAT_MCP = "mcp"
 
 
 class InvalidToolListError(Exception):
@@ -62,3 +73,33 @@ async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
                     f"upstream returned cursor {cursor!r} more than once"
                 )
             seen_cursors.add(cursor)
+
+
+class ProtocolError(Exception):
+    """An upstream result that the proxy cannot use."""
+
+    def __init__(self) -> None:
+        """Create the error."""
+        super().__init__("invalid or incomplete upstream MCP result")
+
+
+async def call_tool(
+    upstream: Upstream, tool: str, arguments: dict[str, Any], timeout: float | None
+) -> dict[str, Any]:
+    """Open a session, call the tool, and close the session.
+
+    The Activity deadline limits the connection and the call.
+    """
+    async with asyncio.timeout(timeout), upstream.client_factory() as client:
+        result = await client.call_tool(tool, arguments)
+    # The proxy does not support upstream tasks or input requests yet, so it
+    # rejects them. It does not treat them as a complete tool result.
+    if result.result_type != "complete":
+        raise ProtocolError
+    tool_result = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    # Keep the _meta keys of the upstream and add the result format key.
+    tool_result["_meta"] = {
+        **tool_result.get("_meta", {}),
+        _RESULT_FORMAT_KEY: _RESULT_FORMAT_MCP,
+    }
+    return tool_result
