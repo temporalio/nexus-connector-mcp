@@ -10,12 +10,12 @@
 import {
   CallToolResultSchema,
   ErrorCode,
-  ListToolsResultSchema,
   McpError,
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import type * as nexus from 'nexus-rpc';
+import { z } from 'zod';
 import {
   ApplicationFailure,
   createNexusServiceClient,
@@ -24,16 +24,33 @@ import {
 } from '@temporalio/workflow';
 
 const LIST_TOOLS_OPERATION = 'list_tools';
-// A result with only this key is already an MCP tool result. The outbound proxy
-// returns upstream results in this envelope.
+// The fields of a list_tools result that NexusMCPClient checks. Every other field
+// of a tool, and the contents of its schemas, pass through unchanged. MCP schemas
+// use JSON Schema 2020-12, which allows `true` and `false` as subschemas, and the
+// SDK ListToolsResultSchema rejects them.
 //
-// The key uses the MCP `_meta` key format: a reverse DNS prefix, a slash, and a
-// name. The MCP spec says implementations SHOULD use reverse DNS notation for
-// these prefixes, and it reserves prefixes whose second label is
-// `modelcontextprotocol` or `mcp`. The `io.temporal/` prefix marks the key as
-// Temporal's, so it does not collide with a field of a plain tool result.
-// See https://modelcontextprotocol.io/specification/2025-11-25/basic#general-fields
-const RESULT_ENVELOPE_KEY = 'io.temporal/mcpCallToolResult';
+// TODO(long-nt-tran): use the SDK ListToolsResultSchema when it accepts all the
+// schemas that MCP allows.
+const ToolListSchema = z.object({
+  tools: z.array(
+    z.looseObject({
+      name: z.string(),
+      inputSchema: z.looseObject({ type: z.literal('object') }),
+    }),
+  ),
+});
+// Marks a Nexus operation result that is already an MCP tool result.
+//
+// When a tool lives on an upstream MCP server, the outbound proxy calls the
+// upstream tool and gets back an MCP tool result. The proxy sets this key to
+// "mcp" in the _meta of that result and returns the result. callTool removes the
+// key and returns the result, so the caller gets the upstream result as the
+// upstream server sent it.
+//
+// A Nexus tool that is not behind the proxy returns plain data. callTool wraps
+// that data in a new MCP tool result.
+const RESULT_FORMAT_KEY = 'io.temporal/resultFormat';
+const RESULT_FORMAT_MCP = 'mcp';
 
 /**
  * Options for {@link NexusMCPClient}.
@@ -82,15 +99,17 @@ export class NexusMCPClient {
    *   task, and each retry would read the same result from history.
    */
   async listTools(): Promise<Tool[]> {
-    const parsed = ListToolsResultSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null));
+    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null));
     if (!parsed.success) {
       throw ApplicationFailure.nonRetryable(
         `Service "${this.service}" returned an invalid tool list: ${parsed.error.message}`,
       );
     }
-    const manifest = parsed.data;
+    // ToolListSchema is looser than the SDK Tool type. It checks the fields that
+    // callers read.
+    const tools = parsed.data.tools as Tool[];
     const names = new Set<string>();
-    for (const tool of manifest.tools) {
+    for (const tool of tools) {
       if (!tool.name) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned a tool without a name`);
       }
@@ -99,7 +118,7 @@ export class NexusMCPClient {
       }
       names.add(tool.name);
     }
-    return manifest.tools;
+    return tools;
   }
 
   /**
@@ -141,19 +160,24 @@ export class NexusMCPClient {
 /**
  * Map a Nexus operation result to an MCP tool result. The inbound connector uses
  * the same rules:
- *   - An object with only the `io.temporal/mcpCallToolResult` key becomes the tool
- *     result in it.
+ *   - An object whose `_meta` sets `io.temporal/resultFormat` to `mcp` is already an
+ *     MCP tool result. It becomes that result without the key.
  *   - An object becomes structured content plus its JSON text.
  *   - A string becomes text content.
  *   - `null` or `undefined` becomes empty text content.
+ *   - Binary data becomes a tool error, because it has no JSON form.
  *   - Other values become their JSON text.
  */
 function toCallToolResult(value: unknown): CallToolResult {
+  // A binary payload decodes to a Uint8Array.
+  if (value instanceof Uint8Array) {
+    return errorResult('invalid operation result: binary data is not JSON');
+  }
   if (isPlainObject(value)) {
-    const keys = Object.keys(value);
-    if (keys.length === 1 && keys[0] === RESULT_ENVELOPE_KEY) {
+    const meta = value['_meta'];
+    if (isPlainObject(meta) && meta[RESULT_FORMAT_KEY] === RESULT_FORMAT_MCP) {
       // The inbound connector also turns an invalid result into a tool error.
-      const parsed = CallToolResultSchema.safeParse(value[RESULT_ENVELOPE_KEY]);
+      const parsed = CallToolResultSchema.safeParse(withoutResultFormat(value, meta));
       return parsed.success ? parsed.data : errorResult(`invalid operation result: ${parsed.error.message}`);
     }
     return { content: [textContent(JSON.stringify(value, null, 2))], structuredContent: value };
@@ -167,8 +191,22 @@ function toCallToolResult(value: unknown): CallToolResult {
   return { content: [textContent(JSON.stringify(value))] };
 }
 
+/**
+ * Return result without the result format key in its `_meta`. The key is only for
+ * callTool, so the caller does not get it. An empty `_meta` is removed.
+ */
+function withoutResultFormat(result: Record<string, unknown>, meta: Record<string, unknown>): Record<string, unknown> {
+  const { [RESULT_FORMAT_KEY]: _format, ...rest } = meta;
+  const { _meta: _old, ...stripped } = result;
+  return Object.keys(rest).length > 0 ? { ...stripped, _meta: rest } : stripped;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function textContent(text: string): { type: 'text'; text: string } {

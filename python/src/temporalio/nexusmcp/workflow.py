@@ -18,16 +18,18 @@ from temporalio.exceptions import ApplicationError, FailureError, is_cancelled_e
 __all__ = ["NexusMCPClient"]
 
 _LIST_TOOLS_OPERATION = "list_tools"
-# A result with only this key is already an MCP tool result. The outbound
-# proxy returns upstream results in this envelope.
+# Marks a Nexus operation result that is already an MCP tool result.
 #
-# The key uses the MCP `_meta` key format: a reverse DNS prefix, a slash, and
-# a name. The MCP spec says implementations SHOULD use reverse DNS notation
-# for these prefixes, and it reserves prefixes whose second label is
-# `modelcontextprotocol` or `mcp`. The `io.temporal/` prefix marks the key as
-# Temporal's, so it does not collide with a field of a plain tool result.
-# See https://modelcontextprotocol.io/specification/2025-11-25/basic#general-fields
-_RESULT_ENVELOPE_KEY = "io.temporal/mcpCallToolResult"
+# When a tool lives on an upstream MCP server, the outbound proxy calls the
+# upstream tool and gets back an MCP tool result. The proxy sets this key to
+# "mcp" in the _meta of that result and returns the result. call_tool removes
+# the key and returns the result, so the caller gets the upstream result as the
+# upstream server sent it.
+#
+# A Nexus tool that is not behind the proxy returns plain data. call_tool wraps
+# that data in a new MCP tool result.
+_RESULT_FORMAT_KEY = "io.temporal/resultFormat"
+_RESULT_FORMAT_MCP = "mcp"
 
 
 class NexusMCPClient:
@@ -128,9 +130,11 @@ class NexusMCPClient:
                 raise
             return _error_result(_failure_message(exc))
         # The inbound connector also turns an invalid result into a tool error.
+        # A binary payload decodes to bytes, and json.dumps raises TypeError
+        # for bytes.
         try:
             return _to_call_tool_result(result)
-        except pydantic.ValidationError as exc:
+        except (pydantic.ValidationError, TypeError) as exc:
             return _error_result(f"invalid operation result: {exc}")
 
     async def _execute(self, operation: str, argument: Any) -> Any:
@@ -142,8 +146,8 @@ def _to_call_tool_result(value: Any) -> types.CallToolResult:
 
     The inbound connector uses the same rules:
 
-    - A dict with only the ``io.temporal/mcpCallToolResult`` key becomes the
-      tool result in it.
+    - A dict whose ``_meta`` sets ``io.temporal/resultFormat`` to ``mcp`` is
+      already an MCP tool result. It becomes that result without the key.
     - A dict becomes structured content plus its JSON text.
     - A string becomes text content.
     - ``None`` becomes empty text content.
@@ -156,9 +160,15 @@ def _to_call_tool_result(value: Any) -> types.CallToolResult:
         The MCP tool result.
     """
     if isinstance(value, dict):
-        if set(value) == {_RESULT_ENVELOPE_KEY}:  # pyright: ignore[reportUnknownArgumentType]
-            return types.CallToolResult.model_validate(value[_RESULT_ENVELOPE_KEY])
         structured: dict[str, Any] = dict(value)  # pyright: ignore[reportUnknownArgumentType]
+        meta = structured.get("_meta")
+        if (
+            isinstance(meta, dict)
+            and meta.get(_RESULT_FORMAT_KEY) == _RESULT_FORMAT_MCP
+        ):
+            return types.CallToolResult.model_validate(
+                _without_result_format(structured, meta)  # pyright: ignore[reportUnknownArgumentType]
+            )
         return types.CallToolResult(
             content=[
                 types.TextContent(type="text", text=json.dumps(structured, indent=2))
@@ -172,6 +182,21 @@ def _to_call_tool_result(value: Any) -> types.CallToolResult:
     else:
         text = json.dumps(value)
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)])
+
+
+def _without_result_format(
+    result: dict[str, Any], meta: dict[str, Any]
+) -> dict[str, Any]:
+    """Return result without the result format key in its _meta.
+
+    The key is only for call_tool, so the caller does not get it. An empty
+    _meta is removed.
+    """
+    rest = {key: item for key, item in meta.items() if key != _RESULT_FORMAT_KEY}
+    stripped = {key: item for key, item in result.items() if key != "_meta"}
+    if rest:
+        stripped["_meta"] = rest
+    return stripped
 
 
 def _failure_message(exc: BaseException) -> str:

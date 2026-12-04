@@ -1,7 +1,10 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import test from 'ava';
-import { ApplicationFailure, CancelledFailure } from '@temporalio/workflow';
+import { ApplicationFailure, CancelledFailure, defaultPayloadConverter } from '@temporalio/workflow';
 import { NexusMCPClient } from '../workflow.js';
+
+// The _meta entry that the outbound proxy adds to an upstream tool result.
+const MCP_FORMAT = { 'io.temporal/resultFormat': 'mcp' };
 
 const TOOLS = {
   tools: [
@@ -49,12 +52,30 @@ test('listTools returns the tool definitions', async (t) => {
   t.deepEqual(fake.calls, [['list_tools', null]]);
 });
 
+test('listTools keeps boolean subschemas and other fields', async (t) => {
+  const tool = {
+    name: 'search',
+    inputSchema: { type: 'object', properties: { filter: true } },
+    annotations: { readOnlyHint: true },
+    _meta: { trace: 'id' },
+  };
+  const { client, fake } = fakeClient();
+  fake.results['list_tools'] = { tools: [tool] };
+  t.deepEqual(await client.listTools(), [tool]);
+});
+
 // A non-retryable ApplicationFailure fails the Workflow. Any other error would
 // fail the Workflow task again on each retry.
 for (const [title, tools, message] of [
   ['duplicate tool names', { tools: [TOOLS.tools[0], TOOLS.tools[0]] }, /more than once/],
   ['a tool without a name', { tools: [{ name: '', inputSchema: { type: 'object' } }] }, /without a name/],
   ['a tool with a bad name type', { tools: [{ name: 5 }] }, /invalid tool list/],
+  ['a tool without an input schema', { tools: [{ name: 'a' }] }, /invalid tool list/],
+  [
+    'an input schema that is not an object',
+    { tools: [{ name: 'a', inputSchema: { type: 'string' } }] },
+    /invalid tool list/,
+  ],
   ['a result that is not an object', [], /invalid tool list/],
 ] as const) {
   test(`listTools rejects ${title}`, async (t) => {
@@ -65,8 +86,19 @@ for (const [title, tools, message] of [
   });
 }
 
-test('an invalid result envelope becomes a tool error', async (t) => {
-  const { client } = fakeClient({ lookup: { 'io.temporal/mcpCallToolResult': { content: 5 } } });
+test('an invalid MCP result becomes a tool error', async (t) => {
+  const { client } = fakeClient({ lookup: { content: 5, _meta: MCP_FORMAT } });
+  const result = await client.callTool('lookup');
+  t.true(result.isError);
+  t.regex((result.content[0] as { text: string }).text, /^invalid operation result:/);
+});
+
+test('a binary result becomes a tool error', async (t) => {
+  // The default data converter decodes a binary/plain payload to a Uint8Array.
+  const value: unknown = defaultPayloadConverter.fromPayload(
+    defaultPayloadConverter.toPayload(new Uint8Array([104, 105])),
+  );
+  const { client } = fakeClient({ lookup: value });
   const result = await client.callTool('lookup');
   t.true(result.isError);
   t.regex((result.content[0] as { text: string }).text, /^invalid operation result:/);
@@ -126,20 +158,33 @@ for (const [name, value, text, structured] of [
   });
 }
 
-test('envelope keeps content, _meta, and the error flag', async (t) => {
+test('an MCP result keeps content, _meta, and the error flag', async (t) => {
   const { client } = fakeClient({
     lookup: {
-      'io.temporal/mcpCallToolResult': {
-        content: [{ type: 'image', data: '', mimeType: 'image/png' }],
-        isError: true,
-        _meta: { trace: 'id' },
-      },
+      content: [{ type: 'image', data: '', mimeType: 'image/png' }],
+      isError: true,
+      _meta: { trace: 'id', ...MCP_FORMAT },
     },
   });
   const result = await client.callTool('lookup');
   t.true(result.isError);
   t.is(result.content[0]?.type, 'image');
+  // callTool removes the result format key. Other _meta keys stay.
   t.deepEqual(result._meta, { trace: 'id' });
+});
+
+test('an MCP result without other _meta has no _meta', async (t) => {
+  const { client } = fakeClient({ lookup: { content: [], _meta: MCP_FORMAT } });
+  const result = await client.callTool('lookup');
+  t.is(result._meta, undefined);
+  t.is(result.structuredContent, undefined);
+});
+
+test('a result without the format key is data', async (t) => {
+  const value = { content: [], _meta: { trace: 'id' } };
+  const { client } = fakeClient({ lookup: value });
+  const result = await client.callTool('lookup');
+  t.deepEqual(result.structuredContent, value);
 });
 
 test('execute uses the Workflow Nexus client', async (t) => {

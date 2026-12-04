@@ -7,8 +7,12 @@ from mcp import types
 from mcp.shared.exceptions import MCPError
 
 import temporalio.workflow
+from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError, CancelledError
 from temporalio.nexusmcp.workflow import NexusMCPClient
+
+# The _meta entry that the outbound proxy adds to an upstream tool result.
+_MCP_FORMAT = {"io.temporal/resultFormat": "mcp"}
 
 _TOOLS = {
     "tools": [
@@ -78,12 +82,23 @@ async def test_list_tools_rejects_bad_lists(
     assert info.value.non_retryable
 
 
-async def test_invalid_result_envelope_becomes_tool_error(
+async def test_invalid_mcp_result_becomes_tool_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _ = _client(
-        monkeypatch, {"lookup": {"io.temporal/mcpCallToolResult": {"content": 5}}}
-    )
+    client, _ = _client(monkeypatch, {"lookup": {"content": 5, "_meta": _MCP_FORMAT}})
+    result = await client.call_tool("lookup")
+    assert result.is_error is True
+    assert isinstance(result.content[0], types.TextContent)
+    assert result.content[0].text.startswith("invalid operation result:")
+
+
+async def test_binary_result_becomes_tool_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The default data converter decodes a binary/plain payload to bytes.
+    payload = DataConverter.default.payload_converter.to_payloads([b"hi"])
+    [value] = DataConverter.default.payload_converter.from_payloads(payload)
+    client, _ = _client(monkeypatch, {"lookup": value})
     result = await client.call_tool("lookup")
     assert result.is_error is True
     assert isinstance(result.content[0], types.TextContent)
@@ -157,21 +172,38 @@ async def test_result_mapping(
     assert result.structured_content == structured
 
 
-async def test_envelope_keeps_content_meta_and_error_flag(
+async def test_mcp_result_keeps_content_meta_and_error_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    envelope = {
-        "io.temporal/mcpCallToolResult": {
-            "content": [{"type": "image", "data": "", "mimeType": "image/png"}],
-            "isError": True,
-            "_meta": {"trace": "id"},
-        }
+    upstream = {
+        "content": [{"type": "image", "data": "", "mimeType": "image/png"}],
+        "isError": True,
+        "_meta": {"trace": "id", **_MCP_FORMAT},
     }
-    client, _ = _client(monkeypatch, {"lookup": envelope})
+    client, _ = _client(monkeypatch, {"lookup": upstream})
     result = await client.call_tool("lookup")
     assert isinstance(result.content[0], types.ImageContent)
     assert result.is_error is True
+    # call_tool removes the result format key. Other _meta keys stay.
     assert result.meta == {"trace": "id"}
+
+
+async def test_mcp_result_without_other_meta_has_no_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _client(monkeypatch, {"lookup": {"content": [], "_meta": _MCP_FORMAT}})
+    result = await client.call_tool("lookup")
+    assert result.meta is None
+    assert result.structured_content is None
+
+
+async def test_result_without_format_key_is_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = {"content": [], "_meta": {"trace": "id"}}
+    client, _ = _client(monkeypatch, {"lookup": value})
+    result = await client.call_tool("lookup")
+    assert result.structured_content == value
 
 
 async def test_execute_uses_workflow_nexus_client(
