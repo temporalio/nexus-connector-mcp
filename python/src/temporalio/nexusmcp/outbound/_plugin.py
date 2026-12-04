@@ -3,13 +3,15 @@
 import temporalio.plugin
 
 from ._config import Options
-from ._nexus_handler import service_handler
+from ._nexus_handler import call_tool_activity, service_handler
+from ._tool_cache import ToolCache
 
 
 class MCPProxyPlugin(temporalio.plugin.SimplePlugin):
-    """Worker plugin that registers the proxy Nexus services.
+    """Worker plugin that registers the proxy Nexus services and Activities.
 
-    Factories must support concurrent calls.
+    Workers that share the plugin share its tool lists. Factories and
+    hooks must support concurrent calls.
     """
 
     def __init__(self, *, options: Options) -> None:
@@ -21,8 +23,6 @@ class MCPProxyPlugin(temporalio.plugin.SimplePlugin):
         Raises:
             ValueError: If there is no upstream, or two upstreams have the same
                 service name.
-            NotImplementedError: If an upstream sets an option that the proxy
-                does not implement yet.
         """
         upstreams = tuple(options.upstreams)
         if not upstreams:
@@ -32,16 +32,14 @@ class MCPProxyPlugin(temporalio.plugin.SimplePlugin):
             if u.service in services:
                 raise ValueError(f"Duplicate Upstream service {u.service!r}")
             services.add(u.service)
-        for u in upstreams:
-            if u.activity_options_overrides:
-                raise NotImplementedError(
-                    f"Upstream {u.service!r}: activity_options_overrides is not implemented yet"
-                )
-            if u.classify_error is not None:
-                raise NotImplementedError(
-                    f"Upstream {u.service!r}: classify_error is not implemented yet"
-                )
+        self._caches = {u.service: ToolCache(u) for u in upstreams}
+        activities = [call_tool_activity(u) for u in upstreams]
+        handlers = [
+            service_handler(u, self._caches[u.service], fn)
+            for u, fn in zip(upstreams, activities, strict=True)
+        ]
         super().__init__(
             "temporalio.nexusmcp.outbound.MCPProxyPlugin",
-            nexus_service_handlers=[service_handler(u) for u in upstreams],
+            activities=activities,
+            nexus_service_handlers=handlers,
         )

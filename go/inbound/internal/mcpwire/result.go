@@ -16,6 +16,10 @@ const (
 	// ListToolsOperation is the Nexus operation that returns the MCP tools of
 	// a service as an [mcp.ListToolsResult].
 	ListToolsOperation = "list_tools"
+	// GetInputRequestsOperation and ProvideInputOperation read and answer the
+	// input requests of the Workflow run that backs an operation.
+	GetInputRequestsOperation = "get_input_requests"
+	ProvideInputOperation     = "provide_input"
 
 	// ResultFormatKey marks an operation result that is already an MCP tool
 	// result.
@@ -35,6 +39,9 @@ const (
 	// maxErrorInputChars limits how much of the input a Decode error shows.
 	maxErrorInputChars = 200
 )
+
+// ReservedOperations are the operations of a service that are not tools.
+var ReservedOperations = []string{ListToolsOperation, GetInputRequestsOperation, ProvideInputOperation}
 
 // Decode decodes one JSON value into value. It keeps numbers as json.Number,
 // so integers above 2^53 keep their exact value. It rejects trailing data.
