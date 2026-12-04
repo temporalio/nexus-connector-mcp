@@ -289,23 +289,28 @@ func TestRegisterRejectsInvalidTools(t *testing.T) {
 	reserved := nexus.NewSyncOperation("__temporal_op", func(_ context.Context, in lookupInput, _ nexus.StartOperationOptions) (string, error) {
 		return in.Topic, nil
 	})
-	listToolsOp := nexus.NewSyncOperation("list_tools", func(_ context.Context, in lookupInput, _ nexus.StartOperationOptions) (string, error) {
-		return in.Topic, nil
-	})
 	lookup := nexus.NewSyncOperation("lookup", func(_ context.Context, in lookupInput, _ nexus.StartOperationOptions) (string, error) {
 		return in.Topic, nil
 	})
+	named := func(name string) nexusmcp.MarkedTool {
+		op := nexus.NewSyncOperation(name, func(_ context.Context, in lookupInput, _ nexus.StartOperationOptions) (string, error) {
+			return in.Topic, nil
+		})
+		return nexusmcp.Tool(op, nexusmcp.ToolOptions{})
+	}
 
 	for name, test := range map[string]struct {
 		tool    nexusmcp.MarkedTool
 		message string
 	}{
-		"non-object input": {nexusmcp.Tool(stringInput, nexusmcp.ToolOptions{}), "must be a struct"},
-		"reserved name":    {nexusmcp.Tool(reserved, nexusmcp.ToolOptions{}), "not reserved"},
-		"list_tools name":  {nexusmcp.Tool(listToolsOp, nexusmcp.ToolOptions{}), "not reserved"},
-		"nil operation":    {nexusmcp.Tool[lookupInput, string](nil, nexusmcp.ToolOptions{}), "needs an operation"},
-		"meta not JSON":    {nexusmcp.Tool(lookup, nexusmcp.ToolOptions{Meta: map[string]any{"value": make(chan int)}}), "meta"},
-		"not from Tool":    {nil, "results of Tool"},
+		"non-object input":        {nexusmcp.Tool(stringInput, nexusmcp.ToolOptions{}), "must be a struct"},
+		"reserved name":           {nexusmcp.Tool(reserved, nexusmcp.ToolOptions{}), "not reserved"},
+		"list_tools name":         {named("list_tools"), "not reserved"},
+		"get_input_requests name": {named("get_input_requests"), "not reserved"},
+		"provide_input name":      {named("provide_input"), "not reserved"},
+		"nil operation":           {nexusmcp.Tool[lookupInput, string](nil, nexusmcp.ToolOptions{}), "needs an operation"},
+		"meta not JSON":           {nexusmcp.Tool(lookup, nexusmcp.ToolOptions{Meta: map[string]any{"value": make(chan int)}}), "meta"},
+		"not from Tool":           {nil, "results of Tool"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
