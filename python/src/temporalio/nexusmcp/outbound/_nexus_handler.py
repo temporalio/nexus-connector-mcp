@@ -26,10 +26,11 @@ import pydantic
 from mcp.shared.exceptions import MCPError
 from mcp.types import CONNECTION_CLOSED, INTERNAL_ERROR, REQUEST_TIMEOUT
 
-from temporalio import activity, nexus
+from temporalio import activity
 from temporalio.client import (
     ActivityFailureError,
     ActivityHandle,
+    Client,
 )
 from temporalio.common import (
     ActivityIDConflictPolicy,
@@ -48,6 +49,7 @@ from temporalio.nexus import (
     temporal_operation,
 )
 from temporalio.nexus import info as nexus_info
+from temporalio.service import RPCError, RPCStatusCode
 
 from ._config import (
     LIST_TOOLS_OPERATION,
@@ -55,7 +57,13 @@ from ._config import (
     Upstream,
     is_tool_name,
 )
-from ._mcp_client import InvalidToolListError, ProtocolError, call_tool, list_tools
+from ._mcp_client import ProtocolError, call_tool, first_leaf
+from ._tool_cache import (
+    ToolCache,
+    ToolListInvalidError,
+    ToolListUnavailableError,
+    ToolNotFoundError,
+)
 
 # The proxy default for each Activity attempt.
 _DEFAULT_START_TO_CLOSE_TIMEOUT = timedelta(minutes=1)
@@ -75,9 +83,14 @@ _FAILURE_OTHER = "UpstreamError"
 
 
 def service_handler(
-    upstream: Upstream, call: Callable[..., Awaitable[dict[str, Any]]]
+    upstream: Upstream,
+    cache: ToolCache,
+    call: Callable[..., Awaitable[dict[str, Any]]],
 ) -> object:
-    """Return the Nexus service of an upstream."""
+    """Return the Nexus service of an upstream.
+
+    Discovery changes the tool cache, not the handlers.
+    """
 
     @nexusrpc.handler.service_handler(name=upstream.service)
     class _ProxyService:
@@ -85,7 +98,10 @@ def service_handler(
         async def list_tools(
             self, ctx: nexusrpc.handler.StartOperationContext, input: None
         ) -> dict[str, Any]:
-            return {"tools": await _handle_list_tools(upstream)}
+            try:
+                return {"tools": await cache.list_tools()}
+            except (ToolListInvalidError, ToolListUnavailableError) as err:
+                raise _discovery_error(err) from None
 
         # Calling an upstream tool is handled by a dynamic handler, since we
         # don't know the names of the tools provided by an upstream server.
@@ -102,7 +118,7 @@ def service_handler(
         # operation-level granularity provided by Nexus).
         #
         # Cancellation of a tool call uses the default handler, which cancels
-        # the Activity by its operation token.
+        # the Activity by its operation token without a tool lookup.
         @temporal_operation(dynamic=True)
         async def call_tool(
             self,
@@ -125,54 +141,13 @@ def service_handler(
                 ) from None
             # This is an async SAA-backed call, where the activity is the HTTP
             # call upstream.
-            return await _start_tool(call, ctx, client, arguments)
+            return await _start_tool(cache, call, ctx, client, arguments)
 
     return _ProxyService()
 
 
-async def _handle_list_tools(upstream: Upstream) -> list[dict[str, Any]]:
-    """Run discovery for each call.
-
-    An invalid tool list gives a non-retryable internal handler error. Any
-    other failure gives an unavailable handler error. The log and the error
-    leave out the cause, because upstream errors can hold credentials and
-    private URLs. The log has the error type.
-
-    Raises:
-        nexusrpc.HandlerError: If the upstream call fails.
-    """
-    # TODO(long-nt-tran): cache the last successful tool list, and use it before
-    # calling upstream (similar to what MCP SDK does).
-    try:
-        return list((await list_tools(upstream)).values())
-    except InvalidToolListError as err:
-        _log_discovery_failure(upstream, err)
-        # A retry gets the same list until the upstream changes. The caller
-        # can call list_tools again after that.
-        raise nexusrpc.HandlerError(
-            "upstream tool list is not valid",
-            type=nexusrpc.HandlerErrorType.INTERNAL,
-            retryable_override=False,
-        ) from None
-    # Any other upstream error makes the tool list unavailable.
-    except Exception as err:  # noqa: BLE001
-        _log_discovery_failure(upstream, err)
-        raise nexusrpc.HandlerError(
-            "upstream tool list is not available",
-            type=nexusrpc.HandlerErrorType.UNAVAILABLE,
-        ) from None
-
-
-def _log_discovery_failure(upstream: Upstream, err: Exception) -> None:
-    # The Temporal Nexus logger adds the service and operation to the log.
-    nexus.logger.warning(
-        "Could not discover upstream MCP tools for service %s: %s",
-        upstream.service,
-        type(err).__name__,
-    )
-
-
 async def _start_tool(
+    cache: ToolCache,
     call: Callable[..., Awaitable[dict[str, Any]]],
     ctx: TemporalStartOperationContext,
     client: TemporalNexusClient,
@@ -183,6 +158,13 @@ async def _start_tool(
     A retried start uses the same Activity ID. USE_EXISTING attaches it to a
     running Activity. If the Activity already closed, the start fails with
     ActivityAlreadyStartedError, and _start_tool returns the Activity outcome.
+
+    The tool must be in the tool cache. A cache miss refreshes the cache once,
+    because the tool can be new upstream, or this Worker has not listed the
+    tools yet. A cache hit makes no upstream call. A tool that is not found can
+    still have an Activity from an earlier start of this call, for example if
+    the upstream removed the tool after that start. The retried start then
+    reattaches to that Activity.
     """
     name = ctx.operation
     if not is_tool_name(name):
@@ -198,6 +180,22 @@ async def _start_tool(
             type=nexusrpc.HandlerErrorType.BAD_REQUEST,
         )
     activity_id = _activity_id(nexus_info().endpoint, ctx.service, name, ctx.request_id)
+    try:
+        await cache.find_tool(name)
+    except ToolNotFoundError as err:
+        try:
+            exists = await _activity_exists(client.client, activity_id)
+        except RPCError as rpc_err:
+            raise nexusrpc.HandlerError(
+                f"cannot check for an earlier start of the tool call: {rpc_err}",
+                type=nexusrpc.HandlerErrorType.UNAVAILABLE,
+            ) from None
+        if not exists:
+            raise nexusrpc.HandlerError(
+                str(err), type=nexusrpc.HandlerErrorType.NOT_FOUND
+            ) from None
+    except (ToolListInvalidError, ToolListUnavailableError) as err:
+        raise _discovery_error(err) from None
     options: dict[str, Any] = {
         "id": activity_id,
         "start_to_close_timeout": _DEFAULT_START_TO_CLOSE_TIMEOUT,
@@ -214,6 +212,35 @@ async def _start_tool(
         # A retried start of an Activity that already closed. Return its
         # outcome.
         return await _closed_result(client.client.get_activity_handle(activity_id))
+
+
+async def _activity_exists(client: Client, activity_id: str) -> bool:
+    """Report whether the Activity with ID activity_id exists."""
+    try:
+        await client.get_activity_handle(activity_id).describe()
+    except RPCError as err:
+        if err.status == RPCStatusCode.NOT_FOUND:
+            return False
+        raise
+    return True
+
+
+def _discovery_error(
+    err: ToolListInvalidError | ToolListUnavailableError,
+) -> nexusrpc.HandlerError:
+    """Return the handler error for a tool list that discovery could not get.
+
+    An invalid tool list gives a non-retryable internal error. A retry gets
+    the same list until the upstream changes, and the caller can call again
+    after that. Any other failure gives an unavailable error.
+    """
+    if isinstance(err, ToolListInvalidError):
+        return nexusrpc.HandlerError(
+            str(err),
+            type=nexusrpc.HandlerErrorType.INTERNAL,
+            retryable_override=False,
+        )
+    return nexusrpc.HandlerError(str(err), type=nexusrpc.HandlerErrorType.UNAVAILABLE)
 
 
 async def _closed_result(handle: ActivityHandle[Any]) -> TemporalOperationResult[Any]:
@@ -285,7 +312,7 @@ def call_tool_activity(upstream: Upstream) -> Callable[..., Awaitable[dict[str, 
         # Catch all, so an exception group from the MCP client gives its first
         # leaf. Cancellation and non-Exception errors are raised again below.
         except BaseException as err:  # noqa: BLE001
-            leaf = _first_leaf(err)
+            leaf = first_leaf(err)
             # Cancellation skips classification.
             if not isinstance(leaf, Exception) or is_cancelled_exception(leaf):
                 raise leaf from None
@@ -354,21 +381,6 @@ def _remaining_time() -> float | None:
     if not deadlines:
         return None
     return max(0.0, (min(deadlines) - datetime.now(UTC)).total_seconds())
-
-
-def _first_leaf(err: BaseException) -> BaseException:
-    """Return the first exception in an exception group.
-
-    A cancellation in the group comes first, so it does not become a
-    retryable upstream failure.
-    """
-    if isinstance(err, BaseExceptionGroup):
-        leaves = [_first_leaf(child) for child in err.exceptions]  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
-        for leaf in leaves:
-            if isinstance(leaf, asyncio.CancelledError):
-                return leaf
-        return leaves[0]
-    return err
 
 
 def _default_classification(err: BaseException) -> FailureClassification:
