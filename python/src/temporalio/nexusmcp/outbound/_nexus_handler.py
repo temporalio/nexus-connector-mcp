@@ -277,20 +277,22 @@ def _activity_options_for(
     options.
 
     The default retry policy depends on the tool annotations. A tool with
-    ``destructiveHint=true``, ``readOnlyHint=false``, and
-    ``idempotentHint=false`` gets one attempt. Other tools use the Temporal
-    default retry policy. A retry policy in the override replaces the default.
+    ``readOnlyHint=true`` or ``idempotentHint=true`` uses the Temporal default
+    retry policy, because a repeated call has no additional effect. Other tools
+    get one attempt. This includes a tool without annotations, because MCP then
+    assumes ``destructiveHint=true`` and ``idempotentHint=false``. A retry
+    policy in the override replaces the default.
     """
     options = dict(upstream.activity_options_overrides.get(tool, {}))
-    if options.get("start_to_close_timeout") is None:
+    # A zero timeout is the same as an unset timeout.
+    if not options.get("start_to_close_timeout"):
         options["start_to_close_timeout"] = _DEFAULT_START_TO_CLOSE_TIMEOUT
     annotations = annotations or {}
-    if (
-        options.get("retry_policy") is None
-        and annotations.get("readOnlyHint") is not True
-        and annotations.get("destructiveHint") is True
-        and annotations.get("idempotentHint") is not True
-    ):
+    retry_safe = (
+        annotations.get("readOnlyHint") is True
+        or annotations.get("idempotentHint") is True
+    )
+    if "retry_policy" not in options and not retry_safe:
         options["retry_policy"] = RetryPolicy(maximum_attempts=1)
     options["id"] = activity_id
     options["id_conflict_policy"] = ActivityIDConflictPolicy.USE_EXISTING

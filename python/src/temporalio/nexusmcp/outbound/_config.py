@@ -92,13 +92,7 @@ class Upstream:
             raise TypeError(
                 f"Upstream {self.service!r}: client_factory must be callable"
             )
-        # Copy, so later changes by the caller do not change the proxy.
-        overrides = {
-            name: dict(options)
-            for name, options in self.activity_options_overrides.items()
-        }
-        object.__setattr__(self, "activity_options_overrides", overrides)
-        for tool, options in overrides.items():
+        for tool, options in self.activity_options_overrides.items():
             if not is_tool_name(tool):
                 raise ValueError(
                     f"Upstream {self.service!r}: tool name {tool!r} in "
@@ -114,6 +108,12 @@ class Upstream:
                     raise ValueError(
                         f"Upstream {self.service!r}: tool {tool!r}: {name} must not be negative"
                     )
+        # Copy the overrides. A key set to None is the same as an unset key.
+        overrides = {
+            tool: {name: value for name, value in options.items() if value is not None}
+            for tool, options in self.activity_options_overrides.items()
+        }
+        object.__setattr__(self, "activity_options_overrides", overrides)
 
 
 @dataclass(frozen=True, kw_only=True)
