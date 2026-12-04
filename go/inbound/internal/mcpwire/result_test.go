@@ -16,7 +16,7 @@ func TestResultKeepsLargeIntegers(t *testing.T) {
 
 	for _, raw := range []string{
 		`{"id":9007199254740993,"nested":[9007199254740993]}`,
-		`{"io.temporal/mcpCallToolResult":{"content":[{"type":"text","text":"kept"}],"structuredContent":{"id":9007199254740993},"isError":true}}`,
+		`{"content":[{"type":"text","text":"kept"}],"structuredContent":{"id":9007199254740993},"isError":true,"_meta":{"io.temporal/resultFormat":"mcp"}}`,
 	} {
 		var value any
 		require.NoError(t, mcpwire.Decode([]byte(raw), &value))
@@ -52,20 +52,45 @@ func TestResultMapsValueKinds(t *testing.T) {
 	require.Equal(t, "", empty.Content[0].(*mcp.TextContent).Text)
 }
 
-func TestEnvelopeKeepsContentMetaAndErrorFlag(t *testing.T) {
+func TestMCPResultKeepsContentMetaAndErrorFlag(t *testing.T) {
 	t.Parallel()
 
 	result, err := mcpwire.Result(map[string]any{
-		mcpwire.ResultEnvelopeKey: map[string]any{
-			"content": []any{map[string]any{"type": "image", "data": "", "mimeType": "image/png"}},
-			"isError": true,
-			"_meta":   map[string]any{"trace": "id"},
-		},
+		"content": []any{map[string]any{"type": "image", "data": "", "mimeType": "image/png"}},
+		"isError": true,
+		"_meta":   map[string]any{"trace": "id", mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
 	})
 	require.NoError(t, err)
 	require.True(t, result.IsError)
-	require.Equal(t, "id", result.Meta["trace"])
 	require.IsType(t, &mcp.ImageContent{}, result.Content[0])
+	// The connector removes the result format key. Other _meta keys stay.
+	require.Equal(t, mcp.Meta{"trace": "id"}, result.Meta)
+
+	result, err = mcpwire.Result(map[string]any{
+		"content": []any{},
+		"_meta":   map[string]any{mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
+	})
+	require.NoError(t, err)
+	require.Empty(t, result.Meta)
+}
+
+func TestInvalidMCPResultFails(t *testing.T) {
+	t.Parallel()
+
+	_, err := mcpwire.Result(map[string]any{
+		"content": json.Number("5"),
+		"_meta":   map[string]any{mcpwire.ResultFormatKey: mcpwire.ResultFormatMCP},
+	})
+	require.ErrorContains(t, err, "decode MCP result")
+}
+
+func TestResultWithoutFormatKeyIsData(t *testing.T) {
+	t.Parallel()
+
+	value := map[string]any{"content": []any{}, "_meta": map[string]any{"trace": "id"}}
+	result, err := mcpwire.Result(value)
+	require.NoError(t, err)
+	require.Equal(t, value, result.StructuredContent)
 }
 
 func TestDecodeRejectsTrailingData(t *testing.T) {
