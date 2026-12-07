@@ -6,10 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nexus-rpc/sdk-go/nexus"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -33,8 +39,16 @@ const (
 	// maxHeartbeatInterval limits the heartbeat interval of a call Activity
 	// that has a heartbeat timeout.
 	maxHeartbeatInterval = 3 * time.Second
-	// failureUpstream is the failure type of a failed upstream call.
-	failureUpstream = "UpstreamError"
+	// Failure types of the built-in classification.
+	failureAuthentication = "UpstreamAuthenticationError"
+	failureConfiguration  = "ProxyConfigurationError"
+	failureProtocol       = "UpstreamProtocolError"
+	failureConnection     = "UpstreamConnectionError"
+	failureOther          = "UpstreamError"
+	// codeTransportRejected is the JSON-RPC code of the go-sdk error for a
+	// request that got no JSON-RPC response, such as a network error or an
+	// HTTP error status. The go-sdk keeps the error in an internal package.
+	codeTransportRejected = -32005
 )
 
 // listToolsResult is the output of list_tools: an MCP tools/list result with
@@ -229,19 +243,17 @@ func callToolActivity(u *Upstream) func(context.Context, callToolInput) (map[str
 		if errors.Is(err, context.Canceled) || temporal.IsCanceledError(err) {
 			return nil, err
 		}
+		logger := activity.GetLogger(ctx)
+		classification := classify(logger, u, err)
 		// The log has the error type, so operators can find the cause. It
 		// leaves out the error message, for the reason below. The Activity
 		// logger adds the Activity details to the log.
-		activity.GetLogger(ctx).Warn("upstream MCP tool call failed", "service", u.Service, "tool", call.Tool, "errorType", errorType(err))
+		logger.Warn("upstream MCP tool call failed", "service", u.Service, "tool", call.Tool, "errorType", errorType(err), "failureType", classification.Type)
 		// The failure holds only the type. Upstream messages, response
 		// bodies, and URLs can hold private data, and Temporal records the
-		// failure. The failure does not retry, because the proxy cannot tell
-		// a passing failure from a lasting one, such as an unknown tool.
-		//
-		// TODO(long-nt-tran): classify failures, so that connection failures
-		// retry.
-		return nil, temporal.NewApplicationErrorWithOptions(failureUpstream, failureUpstream,
-			temporal.ApplicationErrorOptions{NonRetryable: true})
+		// failure.
+		return nil, temporal.NewApplicationErrorWithOptions(classification.Type, classification.Type,
+			temporal.ApplicationErrorOptions{NonRetryable: !classification.Retryable})
 	}
 }
 
@@ -277,4 +289,76 @@ func startHeartbeats(ctx context.Context) (stopFn func()) {
 	})
 	stopFn = func() { cancel(); wg.Wait() }
 	return stopFn
+}
+
+// defaultClassification returns the built-in classification of a failed
+// upstream call.
+//
+// For now, only connection-related failures are retryable.
+func defaultClassification(err error) FailureClassification {
+	var rpcErr *jsonrpc.Error
+	// A JSON-RPC error from the upstream comes first in the chain. The
+	// transport-rejected error is not a protocol error.
+	rejected := errors.As(err, &rpcErr) && rpcErr.Code == codeTransportRejected
+	var netErr net.Error
+	var urlErr *url.Error
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	var execErr *exec.Error
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return FailureClassification{Type: failureAuthentication}
+	case errors.Is(err, os.ErrNotExist), errors.As(err, &execErr):
+		return FailureClassification{Type: failureConfiguration}
+	case errors.As(err, &rpcErr) && rpcErr.Code == jsonrpc.CodeInternalError:
+		// An internal error of the upstream server is not a protocol error.
+		// The Python proxy classifies it the same way: its MCP SDK also gives
+		// this code for an HTTP error status.
+		return FailureClassification{Type: failureOther}
+	case errors.As(err, &rpcErr) && !rejected, errors.As(err, &syntaxErr), errors.As(err, &typeErr), errors.Is(err, errProtocol):
+		return FailureClassification{Type: failureProtocol}
+	case errors.As(err, &urlErr) && !errors.As(urlErr.Err, &netErr) && !errors.Is(urlErr.Err, io.EOF) && !errors.Is(urlErr.Err, io.ErrUnexpectedEOF):
+		// A URL error without a network error is a bad request, such as an
+		// unsupported scheme. An EOF is a connection that the server closed
+		// during the request, so the next case classifies it.
+		return FailureClassification{Type: failureProtocol}
+	case errors.As(err, &netErr), errors.Is(err, mcp.ErrConnectionClosed), errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.DeadlineExceeded):
+		// For now, this is the only retryable class of errors (connection-based failures).
+		return FailureClassification{Type: failureConnection, Retryable: true}
+	case rejected:
+		// An HTTP error status. The go-sdk keeps only the status text, so a 401
+		// and a 503 look the same. The failure does not retry, because a
+		// retried authentication failure would run until the operation times
+		// out.
+		//
+		// TODO(long-nt-tran): classify by HTTP status when the MCP SDK reports
+		// it: https://github.com/modelcontextprotocol/go-sdk/issues/579
+		return FailureClassification{Type: failureOther}
+	default:
+		return FailureClassification{Type: failureOther}
+	}
+}
+
+// classify uses a user-provided u.ClassifyError(...) to classify if we can
+// retry this error. If none is provided, we fall back to defaultClassification(...).
+func classify(logger log.Logger, u *Upstream, err error) (result FailureClassification) {
+	result = defaultClassification(err)
+	if u.ClassifyError == nil {
+		return result
+	}
+	defer func() {
+		// The log has the type of the panic value and leaves out the value,
+		// because the hook gets the upstream error.
+		if r := recover(); r != nil {
+			logger.Warn("ClassifyError panicked", "service", u.Service, "panicType", fmt.Sprintf("%T", r))
+			result = FailureClassification{Type: failureConfiguration}
+		}
+	}()
+	result = u.ClassifyError(err, result)
+	if result.Type == "" {
+		logger.Warn("ClassifyError returned an empty failure type", "service", u.Service)
+		result = FailureClassification{Type: failureConfiguration}
+	}
+	return result
 }

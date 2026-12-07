@@ -5,8 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
@@ -103,8 +111,6 @@ func TestNewPluginValidatesOptions(t *testing.T) {
 		"no factory":       {Options{Upstreams: []Upstream{{Service: "tools"}}}, "needs a ClientFactory"},
 		"overrides": {Options{Upstreams: []Upstream{{Service: "tools", ClientFactory: factory,
 			ActivityOptionsOverrides: map[string]client.StartActivityOptions{"tool": {}}}}}, "not implemented"},
-		"classify hook": {Options{Upstreams: []Upstream{{Service: "tools", ClientFactory: factory,
-			ClassifyError: func(_ error, def FailureClassification) FailureClassification { return def }}}}, "not implemented"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -500,6 +506,7 @@ func TestCallActivityRejectsIncompleteResults(t *testing.T) {
 		upstream := &fakeUpstream{call: func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) { return &incomplete, nil }}
 		_, err := callTool(t.Context(), prepared(t, Upstream{ClientFactory: upstream.factory(t)}), "incomplete", nil)
 		require.ErrorIs(t, err, errProtocol, kind)
+		require.Equal(t, failureProtocol, defaultClassification(err).Type)
 	}
 }
 
@@ -514,10 +521,108 @@ func TestCallActivityFailuresHoldOnlyTheType(t *testing.T) {
 	_, err := runActivityWithLogger(t, u, callToolInput{Tool: "echo"}, logger)
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, err, &appErr)
-	require.Equal(t, failureUpstream, appErr.Type())
-	require.True(t, appErr.NonRetryable())
+	require.Equal(t, failureConnection, appErr.Type())
+	require.False(t, appErr.NonRetryable())
 	require.NotContains(t, err.Error(), "secret")
 	// The log has the innermost error type and leaves out the error message.
 	require.Contains(t, logs.String(), "tool=echo errorType=*errors.errorString")
 	require.NotContains(t, logs.String(), "secret")
+
+	// The hook can change the type and retryability.
+	u.ClassifyError = func(_ error, def FailureClassification) FailureClassification {
+		require.Equal(t, failureConnection, def.Type)
+		return FailureClassification{Type: "CustomFailure"}
+	}
+	_, err = runActivity(t, u, callToolInput{Tool: "echo"})
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, "CustomFailure", appErr.Type())
+	require.True(t, appErr.NonRetryable())
+
+	// A hook that panics gives a configuration failure without its value.
+	u.ClassifyError = func(error, FailureClassification) FailureClassification { panic("private-hook-value") }
+	logs.Reset()
+	_, err = runActivityWithLogger(t, u, callToolInput{Tool: "echo"}, logger)
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, failureConfiguration, appErr.Type())
+	require.True(t, appErr.NonRetryable())
+	require.NotContains(t, err.Error(), "private")
+	// The log has the type of the panic value and leaves out the value.
+	require.Contains(t, logs.String(), "ClassifyError panicked")
+	require.Contains(t, logs.String(), "panicType=string")
+	require.NotContains(t, logs.String(), "private")
+}
+
+// The real streamable HTTP client reports an HTTP error status without a
+// JSON-RPC error body only as status text.
+func TestStreamableHTTPErrorStatusIsUpstreamError(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+		// The handler reads the request body first. Otherwise the server can
+		// close the connection while the client still sends the body, and the
+		// client sees a network error.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(status)
+		}))
+		mcpClient := mcp.NewClient(&mcp.Implementation{Name: "proxy", Version: "1"}, nil)
+		session, err := mcpClient.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL}, nil)
+		if err == nil {
+			_ = session.Close()
+		}
+		server.Close()
+		require.Error(t, err, status)
+		require.Equal(t, FailureClassification{Type: failureOther}, defaultClassification(err), status)
+	}
+}
+
+// The real streamable HTTP client reports a connection that the server closes
+// during the request as a URL error with EOF. It is a connection failure.
+func TestStreamableHTTPClosedConnectionIsRetryable(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer server.Close()
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "proxy", Version: "1"}, nil)
+	session, err := mcpClient.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL}, nil)
+	if err == nil {
+		_ = session.Close()
+	}
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, FailureClassification{Type: failureConnection, Retryable: true}, defaultClassification(err))
+}
+
+func TestDefaultClassification(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		err       error
+		failure   string
+		retryable bool
+	}{
+		{os.ErrPermission, failureAuthentication, false},
+		{&exec.Error{Name: "missing", Err: exec.ErrNotFound}, failureConfiguration, false},
+		{&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams}, failureProtocol, false},
+		{&jsonrpc.Error{Code: jsonrpc.CodeInternalError}, failureOther, false},
+		{&url.Error{Op: "Post", URL: "bad", Err: errors.New("unsupported protocol scheme")}, failureProtocol, false},
+		{&url.Error{Op: "Post", URL: "upstream", Err: io.EOF}, failureConnection, true},
+		{&url.Error{Op: "Post", URL: "upstream", Err: io.ErrUnexpectedEOF}, failureConnection, true},
+		{fmt.Errorf("call: %w", mcp.ErrConnectionClosed), failureConnection, true},
+		// The go-sdk wraps a request that got no JSON-RPC response in its
+		// transport-rejected error.
+		{fmt.Errorf("POST: %w: %w", &jsonrpc.Error{Code: codeTransportRejected}, &net.OpError{Op: "dial", Err: errors.New("refused")}), failureConnection, true},
+		{fmt.Errorf("%w: POST: Service Unavailable", &jsonrpc.Error{Code: codeTransportRejected}), failureOther, false},
+		{fmt.Errorf("POST: %w: %w", &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams}, &jsonrpc.Error{Code: codeTransportRejected}), failureProtocol, false},
+		{context.DeadlineExceeded, failureConnection, true},
+		{errors.New("other"), failureOther, false},
+	} {
+		got := defaultClassification(test.err)
+		require.Equal(t, FailureClassification{Type: test.failure, Retryable: test.retryable}, got, test.err.Error())
+	}
 }
