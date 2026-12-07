@@ -5,8 +5,9 @@ AI SDK bindings delegate ``list_tools`` and ``call_tool`` to
 """
 
 import json
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
+from typing import Any, TypedDict
 
 import pydantic
 from mcp import types
@@ -15,9 +16,11 @@ from mcp.shared.exceptions import MCPError
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError, FailureError, is_cancelled_exception
 
-__all__ = ["NexusMCPClient"]
+__all__ = ["NexusMCPClient", "NexusOperationConfig"]
 
 _LIST_TOOLS_OPERATION = "list_tools"
+# The outbound proxy uses the same default for its Activity timeout.
+_DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = timedelta(minutes=1)
 # Marks a Nexus operation result that is already an MCP tool result.
 #
 # When a tool lives on an upstream MCP server, the outbound proxy calls the
@@ -32,6 +35,36 @@ _RESULT_FORMAT_KEY = "io.temporal/resultFormat"
 _RESULT_FORMAT_MCP = "mcp"
 
 
+# TODO(long-nt-tran): upstream NexusOperationConfig to SDK so we don't have to
+# maintain this map.
+class NexusOperationConfig(TypedDict, total=False):
+    """Options for the Nexus operations of :class:`NexusMCPClient`.
+
+    The keys are the options of ``workflow.NexusClient.execute_operation``,
+    except ``output_type`` and ``headers``.
+    """
+
+    schedule_to_close_timeout: timedelta | None
+    schedule_to_start_timeout: timedelta | None
+    start_to_close_timeout: timedelta | None
+    cancellation_type: workflow.NexusOperationCancellationType
+    summary: str | None
+    event_groups: Sequence[workflow.EventGroup] | None
+
+
+def _check_config(config: Mapping[str, Any] | None) -> None:
+    """Raise ValueError if config has a key that NexusOperationConfig does not have.
+
+    A TypedDict does not check its keys at run time. Without this check, an
+    unknown key fails only when the operation starts.
+    """
+    unknown = set(config or {}) - NexusOperationConfig.__optional_keys__
+    if unknown:
+        raise ValueError(
+            f"unknown Nexus operation config keys: {', '.join(sorted(unknown))}"
+        )
+
+
 class NexusMCPClient:
     """MCP client that calls tools through Workflow Nexus operations.
 
@@ -40,41 +73,66 @@ class NexusMCPClient:
     Workflow waits for each operation durably, so a long-running tool needs no
     polling. Workflow cancellation cancels the operation.
 
+    Each operation uses ``nexus_operation_config`` from the constructor. A
+    config passed to ``list_tools`` or ``call_tool`` overrides it for that call,
+    key by key. If neither config sets ``schedule_to_close_timeout`` or
+    ``start_to_close_timeout``, the operation gets a one-minute
+    ``schedule_to_close_timeout``.
+
     Use one client per Workflow execution. Do not share it across Workflows.
     """
 
-    def __init__(self, *, service: str, endpoint: str) -> None:
+    def __init__(
+        self,
+        *,
+        service: str,
+        endpoint: str,
+        nexus_operation_config: NexusOperationConfig | None = None,
+    ) -> None:
         """Create a client for one Nexus service.
 
         Args:
             service: The Nexus service name.
             endpoint: The Nexus endpoint name.
+            nexus_operation_config: The options for every Nexus operation of
+                this client.
 
         Raises:
-            ValueError: If service or endpoint is empty.
+            ValueError: If service or endpoint is empty, or if
+                nexus_operation_config has an unknown key.
         """
         if not service.strip() or not endpoint.strip():
             raise ValueError("service and endpoint are required")
+        _check_config(nexus_operation_config)
         self._service = service
+        self._config = NexusOperationConfig(**(nexus_operation_config or {}))
         # create_nexus_client only stores the service and endpoint. It does not
         # need the Workflow runtime, so the constructor can run outside a
         # Workflow.
         self._nexus = workflow.create_nexus_client(service=service, endpoint=endpoint)
 
-    async def list_tools(self) -> list[types.Tool]:
+    async def list_tools(
+        self, *, nexus_operation_config: NexusOperationConfig | None = None
+    ) -> list[types.Tool]:
         """List the tools of the Nexus service.
+
+        Args:
+            nexus_operation_config: The options for this operation. They
+                override the client options key by key.
 
         Returns:
             The MCP tool definitions.
 
         Raises:
+            ValueError: If nexus_operation_config has an unknown key.
             ApplicationError: If the service returns an invalid tool list, a
                 tool without a name, or the same tool name more than once. The
                 error is non-retryable and fails the Workflow. Another
                 exception would fail the Workflow task, and each retry would
                 read the same result from history.
         """
-        value = await self._execute(_LIST_TOOLS_OPERATION, None)
+        config = self._operation_config(nexus_operation_config)
+        value = await self._execute(_LIST_TOOLS_OPERATION, None, config)
         try:
             manifest = types.ListToolsResult.model_validate(value)
         except pydantic.ValidationError as exc:
@@ -98,7 +156,11 @@ class NexusMCPClient:
         return list(manifest.tools)
 
     async def call_tool(
-        self, name: str, arguments: Mapping[str, Any] | None = None
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        nexus_operation_config: NexusOperationConfig | None = None,
     ) -> types.CallToolResult:
         """Call a tool and wait for its result.
 
@@ -108,6 +170,8 @@ class NexusMCPClient:
         Args:
             name: The tool name.
             arguments: The tool arguments.
+            nexus_operation_config: The options for this operation. They
+                override the client options key by key.
 
         Returns:
             The MCP tool result. A failed operation, or a result that is not a
@@ -116,6 +180,7 @@ class NexusMCPClient:
         Raises:
             MCPError: If the name is empty or ``list_tools``. The code is
                 ``INVALID_PARAMS``.
+            ValueError: If nexus_operation_config has an unknown key.
             CancelledError: If the operation or the Workflow is cancelled.
         """
         # TODO(long-nt-tran): cache the list_tools result and check the name
@@ -123,8 +188,9 @@ class NexusMCPClient:
         # list_tools returns.
         if not name or name == _LIST_TOOLS_OPERATION:
             raise MCPError(types.INVALID_PARAMS, f"Unknown tool {name!r}")
+        config = self._operation_config(nexus_operation_config)
         try:
-            result = await self._execute(name, dict(arguments or {}))
+            result = await self._execute(name, dict(arguments or {}), config)
         except Exception as exc:
             if is_cancelled_exception(exc):
                 raise
@@ -137,8 +203,23 @@ class NexusMCPClient:
         except (pydantic.ValidationError, TypeError) as exc:
             return _error_result(f"invalid operation result: {exc}")
 
-    async def _execute(self, operation: str, argument: Any) -> Any:
-        return await self._nexus.execute_operation(operation, argument)
+    def _operation_config(
+        self, override: NexusOperationConfig | None
+    ) -> NexusOperationConfig:
+        """Return the client config with override applied, plus the default timeout."""
+        _check_config(override)
+        config: NexusOperationConfig = {**self._config, **(override or {})}
+        if (
+            config.get("schedule_to_close_timeout") is None
+            and config.get("start_to_close_timeout") is None
+        ):
+            config["schedule_to_close_timeout"] = _DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT
+        return config
+
+    async def _execute(
+        self, operation: str, argument: Any, config: NexusOperationConfig
+    ) -> Any:
+        return await self._nexus.execute_operation(operation, argument, **config)
 
 
 def _to_call_tool_result(value: Any) -> types.CallToolResult:

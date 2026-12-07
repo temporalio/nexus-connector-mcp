@@ -1,7 +1,7 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import test from 'ava';
 import { ApplicationFailure, CancelledFailure, defaultPayloadConverter } from '@temporalio/workflow';
-import { NexusMCPClient } from '../workflow.js';
+import { NexusMCPClient, type NexusOperationOptions } from '../workflow.js';
 
 // The _meta entry that the outbound proxy adds to an upstream tool result.
 const MCP_FORMAT = { 'io.temporal/resultFormat': 'mcp' };
@@ -205,3 +205,65 @@ test('execute uses the Workflow Nexus client', async (t) => {
     ['lookup', { city: 'Paris' }],
   ]);
 });
+
+/**
+ * Return a client whose Nexus client records the options of each operation. The
+ * client code that merges the options runs unchanged.
+ */
+function recordingClient(nexusOperationOptions?: NexusOperationOptions): {
+  client: NexusMCPClient;
+  options: unknown[];
+} {
+  const options: unknown[] = [];
+  const client = new NexusMCPClient({ service: 'weather', endpoint: 'weather-endpoint', nexusOperationOptions });
+  (client as unknown as { nexus: unknown }).nexus = {
+    executeOperation: async (operation: { name: string }, _input: unknown, operationOptions: unknown) => {
+      options.push(operationOptions);
+      return operation.name === 'list_tools' ? TOOLS : 'ok';
+    },
+  };
+  return { client, options };
+}
+
+test('operations get a one-minute scheduleToCloseTimeout by default', async (t) => {
+  const { client, options } = recordingClient();
+  await client.listTools();
+  await client.callTool('lookup');
+  const defaults = { scheduleToCloseTimeout: '1 minute' };
+  t.deepEqual(options, [defaults, defaults]);
+});
+
+test('startToCloseTimeout turns off the default timeout', async (t) => {
+  const { client, options } = recordingClient({ startToCloseTimeout: '5 minutes' });
+  await client.callTool('lookup');
+  t.deepEqual(options, [{ startToCloseTimeout: '5 minutes' }]);
+});
+
+test('call options override client options key by key', async (t) => {
+  const { client, options } = recordingClient({ scheduleToCloseTimeout: '5 minutes', cancellationType: 'ABANDON' });
+  await client.callTool('lookup', {}, { scheduleToCloseTimeout: '10 minutes', summary: 'lookup' });
+  await client.listTools({ summary: 'list' });
+  t.deepEqual(options, [
+    { scheduleToCloseTimeout: '10 minutes', cancellationType: 'ABANDON', summary: 'lookup' },
+    { scheduleToCloseTimeout: '5 minutes', cancellationType: 'ABANDON', summary: 'list' },
+  ]);
+});
+
+for (const key of ['headers', 'retryPolicy']) {
+  test(`unknown option ${key} throws`, async (t) => {
+    const bad = { [key]: {} } as NexusOperationOptions;
+    t.throws(
+      () => new NexusMCPClient({ service: 'weather', endpoint: 'weather-endpoint', nexusOperationOptions: bad }),
+      {
+        instanceOf: TypeError,
+        message: `@temporalio/nexus-mcp: unknown Nexus operation options: ${key}`,
+      },
+    );
+    const { client, options } = recordingClient();
+    // callTool throws before it starts the operation, so the error does not
+    // become a tool error.
+    await t.throwsAsync(client.callTool('lookup', {}, bad), { instanceOf: TypeError });
+    await t.throwsAsync(client.listTools(bad), { instanceOf: TypeError });
+    t.deepEqual(options, []);
+  });
+}
