@@ -1,5 +1,6 @@
 """Tests for temporalio.nexusmcp.workflow.NexusMCPClient."""
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ from mcp.shared.exceptions import MCPError
 import temporalio.workflow
 from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError, CancelledError
-from temporalio.nexusmcp.workflow import NexusMCPClient
+from temporalio.nexusmcp.workflow import NexusMCPClient, NexusOperationConfig
 
 # The _meta entry that the outbound proxy adds to an upstream tool result.
 _MCP_FORMAT = {"io.temporal/resultFormat": "mcp"}
@@ -29,7 +30,7 @@ class _FakeNexus:
         self.results = results
         self.calls: list[tuple[str, Any]] = []
 
-    async def execute(self, operation: str, argument: Any) -> Any:
+    async def execute(self, operation: str, argument: Any, _config: Any) -> Any:
         self.calls.append((operation, argument))
         result = self.results[operation]
         if isinstance(result, BaseException):
@@ -213,7 +214,9 @@ async def test_execute_uses_workflow_nexus_client(
     executed: list[tuple[str, Any]] = []
 
     class _NexusClient:
-        async def execute_operation(self, operation: str, argument: Any) -> Any:
+        async def execute_operation(
+            self, operation: str, argument: Any, **_options: Any
+        ) -> Any:
             executed.append((operation, argument))
             return _TOOLS if operation == "list_tools" else "ok"
 
@@ -228,3 +231,100 @@ async def test_execute_uses_workflow_nexus_client(
     # The constructor creates the Nexus client once. Each call uses it.
     assert created == [{"service": "weather", "endpoint": "weather-endpoint"}]
     assert executed == [("list_tools", None), ("lookup", {"city": "Paris"})]
+
+
+class _RecordingNexusClient:
+    """Stands in for the Workflow Nexus client and records the options of each call."""
+
+    def __init__(self) -> None:
+        self.options: list[dict[str, Any]] = []
+
+    async def execute_operation(
+        self, operation: str, _argument: Any, **options: Any
+    ) -> Any:
+        self.options.append(options)
+        return _TOOLS if operation == "list_tools" else "ok"
+
+
+def _recording_client(
+    monkeypatch: pytest.MonkeyPatch, config: NexusOperationConfig | None = None
+) -> tuple[NexusMCPClient, _RecordingNexusClient]:
+    nexus = _RecordingNexusClient()
+    monkeypatch.setattr(
+        temporalio.workflow, "create_nexus_client", lambda **_kwargs: nexus
+    )
+    client = NexusMCPClient(
+        service="weather", endpoint="weather-endpoint", nexus_operation_config=config
+    )
+    return client, nexus
+
+
+async def test_default_schedule_to_close_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, nexus = _recording_client(monkeypatch)
+    await client.list_tools()
+    await client.call_tool("lookup")
+    default = {"schedule_to_close_timeout": timedelta(minutes=1)}
+    assert nexus.options == [default, default]
+
+
+async def test_start_to_close_timeout_turns_off_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = NexusOperationConfig(start_to_close_timeout=timedelta(minutes=5))
+    client, nexus = _recording_client(monkeypatch, config)
+    await client.call_tool("lookup")
+    assert nexus.options == [{"start_to_close_timeout": timedelta(minutes=5)}]
+
+
+async def test_call_config_overrides_client_config_by_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = NexusOperationConfig(
+        schedule_to_close_timeout=timedelta(minutes=5),
+        cancellation_type=temporalio.workflow.NexusOperationCancellationType.ABANDON,
+    )
+    client, nexus = _recording_client(monkeypatch, config)
+    await client.call_tool(
+        "lookup",
+        nexus_operation_config={
+            "schedule_to_close_timeout": timedelta(minutes=10),
+            "summary": "lookup",
+        },
+    )
+    await client.list_tools(nexus_operation_config={"summary": "list"})
+    abandon = temporalio.workflow.NexusOperationCancellationType.ABANDON
+    assert nexus.options == [
+        {
+            "schedule_to_close_timeout": timedelta(minutes=10),
+            "cancellation_type": abandon,
+            "summary": "lookup",
+        },
+        {
+            "schedule_to_close_timeout": timedelta(minutes=5),
+            "cancellation_type": abandon,
+            "summary": "list",
+        },
+    ]
+
+
+@pytest.mark.parametrize("key", ["headers", "output_type", "retry_policy"])
+async def test_unknown_config_keys_raise(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    config: Any = {key: None}
+    with pytest.raises(ValueError, match=f"unknown Nexus operation config keys: {key}"):
+        NexusMCPClient(
+            service="weather",
+            endpoint="weather-endpoint",
+            nexus_operation_config=config,
+        )
+    client, nexus = _recording_client(monkeypatch)
+    # call_tool raises before it starts the operation, so the error does not
+    # become a tool error.
+    with pytest.raises(ValueError, match="unknown"):
+        await client.call_tool("lookup", nexus_operation_config=config)
+    with pytest.raises(ValueError, match="unknown"):
+        await client.list_tools(nexus_operation_config=config)
+    assert nexus.options == []

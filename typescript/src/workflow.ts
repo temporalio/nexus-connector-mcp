@@ -21,9 +21,12 @@ import {
   createNexusServiceClient,
   isCancellation,
   type NexusServiceClient,
+  type StartNexusOperationOptions,
 } from '@temporalio/workflow';
 
 const LIST_TOOLS_OPERATION = 'list_tools';
+// The outbound proxy uses the same default for its Activity timeout.
+const DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = '1 minute';
 // The fields of a list_tools result that NexusMCPClient checks. Every other field
 // of a tool, and the contents of its schemas, pass through unchanged. MCP schemas
 // use JSON Schema 2020-12, which allows `true` and `false` as subschemas, and the
@@ -52,6 +55,23 @@ const ToolListSchema = z.object({
 const RESULT_FORMAT_KEY = 'io.temporal/resultFormat';
 const RESULT_FORMAT_MCP = 'mcp';
 
+const NEXUS_OPERATION_OPTION_KEYS = [
+  'scheduleToCloseTimeout',
+  'scheduleToStartTimeout',
+  'startToCloseTimeout',
+  'cancellationType',
+  'summary',
+  'eventGroups',
+] as const satisfies readonly (keyof StartNexusOperationOptions)[];
+
+/**
+ * Options for the Nexus operations of {@link NexusMCPClient}. The keys are the
+ * Workflow Nexus operation options.
+ */
+export type NexusOperationOptions = Partial<
+  Pick<StartNexusOperationOptions, (typeof NEXUS_OPERATION_OPTION_KEYS)[number]>
+>;
+
 /**
  * Options for {@link NexusMCPClient}.
  */
@@ -60,6 +80,8 @@ export interface NexusMCPClientOptions {
   service: string;
   /** The Nexus endpoint name. */
   endpoint: string;
+  /** The options for every Nexus operation of the client. */
+  nexusOperationOptions?: NexusOperationOptions;
 }
 
 /** A service definition with any operation name. Tool names come from list_tools at run time. */
@@ -73,17 +95,29 @@ type AnyService = nexus.ServiceDefinition<Record<string, nexus.OperationDefiniti
  * durably, so a long-running tool needs no polling. Workflow cancellation cancels
  * the operation.
  *
+ * Each operation uses `nexusOperationOptions` from the constructor. Options passed
+ * to `listTools` or `callTool` override them for that call, key by key. If neither
+ * sets `scheduleToCloseTimeout` or `startToCloseTimeout`, the operation gets a
+ * one-minute `scheduleToCloseTimeout`.
+ *
  * Use one client per Workflow execution. Do not share it across Workflows.
  */
 export class NexusMCPClient {
   private readonly service: string;
   private readonly nexus: NexusServiceClient<AnyService>;
+  private readonly operationOptions: NexusOperationOptions;
 
+  /**
+   * @throws TypeError if service or endpoint is empty, or if
+   *   `nexusOperationOptions` has an unknown key.
+   */
   constructor(options: NexusMCPClientOptions) {
     if (!options.service.trim() || !options.endpoint.trim()) {
       throw new TypeError('@temporalio/nexus-mcp: service and endpoint are required');
     }
+    checkOptions(options.nexusOperationOptions);
     this.service = options.service;
+    this.operationOptions = { ...options.nexusOperationOptions };
     // createNexusServiceClient only stores the service and endpoint. It does not
     // need the Workflow runtime, so the constructor can run outside a Workflow.
     const service: AnyService = { name: options.service, operations: {} };
@@ -93,13 +127,17 @@ export class NexusMCPClient {
   /**
    * List the tools of the Nexus service.
    *
+   * @param options The options for this operation. They override the client
+   *   options key by key.
+   * @throws TypeError if `options` has an unknown key.
    * @throws ApplicationFailure if the service returns an invalid tool list, a tool
    *   without a name, or the same tool name more than once. The failure is
    *   non-retryable and fails the Workflow. Another error would fail the Workflow
    *   task, and each retry would read the same result from history.
    */
-  async listTools(): Promise<Tool[]> {
-    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null));
+  async listTools(options?: NexusOperationOptions): Promise<Tool[]> {
+    const operationOptions = this.mergeOptions(options);
+    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null, operationOptions));
     if (!parsed.success) {
       throw ApplicationFailure.nonRetryable(
         `Service "${this.service}" returned an invalid tool list: ${parsed.error.message}`,
@@ -128,18 +166,26 @@ export class NexusMCPClient {
    * operation that the service does not have, returns a result with `isError` set.
    * So does a result that is not a valid tool result.
    *
+   * @param options The options for this operation. They override the client
+   *   options key by key.
+   * @throws TypeError if `options` has an unknown key.
    * @throws McpError with code `InvalidParams` if the name is empty or `list_tools`.
    * @throws The cancellation error if the operation or the Workflow is cancelled.
    */
-  async callTool(name: string, args?: Record<string, unknown>): Promise<CallToolResult> {
+  async callTool(
+    name: string,
+    args?: Record<string, unknown>,
+    options?: NexusOperationOptions,
+  ): Promise<CallToolResult> {
     // TODO(long-nt-tran): cache the list_tools result and check the name against
     // it, so callTool can start only the operations that list_tools returns.
     if (!name || name === LIST_TOOLS_OPERATION) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown tool "${name}"`);
     }
+    const operationOptions = this.mergeOptions(options);
     let value: unknown;
     try {
-      value = await this.execute(name, args ?? {});
+      value = await this.execute(name, args ?? {}, operationOptions);
     } catch (err) {
       if (isCancellation(err)) {
         throw err;
@@ -149,11 +195,36 @@ export class NexusMCPClient {
     return toCallToolResult(value);
   }
 
-  private async execute(operation: string, input: unknown): Promise<unknown> {
+  /** Return the client options with override applied, plus the default timeout. */
+  private mergeOptions(override: NexusOperationOptions | undefined): NexusOperationOptions {
+    checkOptions(override);
+    const options: NexusOperationOptions = { ...this.operationOptions, ...override };
+    if (options.scheduleToCloseTimeout == null && options.startToCloseTimeout == null) {
+      return { ...options, scheduleToCloseTimeout: DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT };
+    }
+    return options;
+  }
+
+  private async execute(operation: string, input: unknown, options: NexusOperationOptions): Promise<unknown> {
     // The service definition has no operations, so pass the operation
     // definition. A name alone would not resolve to an operation.
     const definition = { name: operation } as nexus.OperationDefinition<unknown, unknown>;
-    return await this.nexus.executeOperation(definition, input);
+    return await this.nexus.executeOperation(definition, input, options);
+  }
+}
+
+/**
+ * Throw TypeError if options has a key that NexusOperationOptions does not have.
+ * TypeScript does not check the keys of a value built at run time. Without this
+ * check, the Workflow SDK ignores an unknown key.
+ */
+function checkOptions(options: NexusOperationOptions | undefined): void {
+  const allowed: readonly string[] = NEXUS_OPERATION_OPTION_KEYS;
+  const unknown = Object.keys(options ?? {})
+    .filter((key) => !allowed.includes(key))
+    .sort();
+  if (unknown.length > 0) {
+    throw new TypeError(`@temporalio/nexus-mcp: unknown Nexus operation options: ${unknown.join(', ')}`);
   }
 }
 
