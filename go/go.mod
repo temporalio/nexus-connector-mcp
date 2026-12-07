@@ -4,10 +4,10 @@ go 1.26.0
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/nexus-rpc/sdk-go v0.7.0
+	github.com/nexus-rpc/sdk-go v0.8.0
 	github.com/stretchr/testify v1.12.1
-	go.temporal.io/api v1.64.3
-	go.temporal.io/sdk v1.51.0
+	go.temporal.io/api v1.64.4
+	go.temporal.io/sdk v1.52.1-0.20261207220114-0855ce47cd66
 	google.golang.org/grpc v1.85.0
 )
 

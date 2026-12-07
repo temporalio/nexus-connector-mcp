@@ -2,10 +2,26 @@ package outbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	// resultFormatKey marks a Nexus operation result that is already an MCP
+	// tool result.
+	//
+	// callTool sets this key to resultFormatMCP in the _meta of the upstream
+	// tool result and returns the result. The inbound connector and the
+	// Workflow client check for the key, remove it, and return the result as
+	// the upstream server sent it, with its content, _meta, and isError. They
+	// wrap any other result in a new MCP tool result.
+	resultFormatKey = "io.temporal/resultFormat"
+	// resultFormatMCP is the value of resultFormatKey for an MCP tool result.
+	resultFormatMCP = "mcp"
 )
 
 // invalidToolListError is an upstream tool list that the proxy cannot use. A
@@ -72,4 +88,60 @@ func listTools(ctx context.Context, u *Upstream) ([]*mcp.Tool, error) {
 		seenCursors[page.NextCursor] = true
 		params.Cursor = page.NextCursor
 	}
+}
+
+// errProtocol reports an upstream result that the proxy cannot use.
+var errProtocol = errors.New("invalid or incomplete upstream MCP result")
+
+// callTool opens a session, calls the tool, and closes the session. The
+// Activity context sets the deadline of the connection and the call.
+func callTool(ctx context.Context, u *Upstream, tool string, arguments json.RawMessage) (map[string]json.RawMessage, error) {
+	session, err := u.ClientFactory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil {
+		return nil, errProtocol
+	}
+	defer func() { _ = session.Close() }()
+	if len(arguments) == 0 {
+		arguments = json.RawMessage(`{}`)
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil {
+		return nil, err
+	}
+	// The proxy does not support upstream tasks or input requests yet, so it
+	// rejects them. It does not treat them as a complete tool result.
+	if result == nil || result.NeedsInput() {
+		return nil, errProtocol
+	}
+	// Change a copy, so the result of the session stays unchanged.
+	complete := *result
+	// The SDK decodes an empty content array as nil. Clients that require an
+	// array reject null, so send an empty array.
+	if complete.Content == nil {
+		complete.Content = []mcp.Content{}
+	}
+	// Keep the _meta keys of the upstream and add the result format key.
+	complete.Meta = maps.Clone(result.Meta)
+	if complete.Meta == nil {
+		complete.Meta = mcp.Meta{}
+	}
+	complete.Meta[resultFormatKey] = resultFormatMCP
+	encoded, err := json.Marshal(&complete)
+	if err != nil {
+		return nil, errProtocol
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, errProtocol
+	}
+	var resultType string
+	if raw, ok := fields["resultType"]; ok {
+		if err := json.Unmarshal(raw, &resultType); err != nil || (resultType != "" && resultType != "complete") {
+			return nil, errProtocol
+		}
+	}
+	return fields, nil
 }
