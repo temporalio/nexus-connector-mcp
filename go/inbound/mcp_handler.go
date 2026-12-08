@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -21,8 +20,10 @@ const (
 	defaultConnectorName = "nexus-connector-mcp"
 	// maxConnectorNameBytes limits Options.ConnectorName.
 	maxConnectorNameBytes = 64
-	// modulePath finds the version of this module in the build info.
-	modulePath = "github.com/temporalio/nexus-connector-mcp/go"
+	// connectorVersion is the MCP server version and the version of this Go
+	// module. The release workflows read it and tag go/v<connectorVersion>.
+	// Change it only in a release pull request.
+	connectorVersion = "0.0.0"
 	// listToolsTimeout limits one list_tools call. list_tools is a sync
 	// operation.
 	listToolsTimeout = 30 * time.Second
@@ -40,7 +41,7 @@ func newServer(c *connector) (*mcp.Server, error) {
 	caps := &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}
 	caps.AddExtension(mcpwire.TasksExtension, map[string]any{})
 	s := mcp.NewServer(
-		&mcp.Implementation{Name: c.opts.ConnectorName, Version: moduleVersion()},
+		&mcp.Implementation{Name: c.opts.ConnectorName, Version: connectorVersion},
 		&mcp.ServerOptions{Capabilities: caps},
 	)
 	if err := addTaskMethods(s, c); err != nil {
@@ -68,24 +69,6 @@ func newServer(c *connector) (*mcp.Server, error) {
 		}
 	})
 	return s, nil
-}
-
-// moduleVersion returns the version of this module in the binary, or
-// "(devel)" when the build info does not have it.
-func moduleVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "(devel)"
-	}
-	if info.Main.Path == modulePath && info.Main.Version != "" {
-		return info.Main.Version
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == modulePath {
-			return dep.Version
-		}
-	}
-	return "(devel)"
 }
 
 // owner returns the owner hash of the verified caller, or "".

@@ -1,0 +1,157 @@
+name: Publish release
+
+# Runs the CI checks at the chosen branch or commit, then publishes the draft
+# release for the version in the code of one language there. Publishing creates
+# the tag on the commit that was checked. For Python and TypeScript, the
+# workflow then builds that commit and uploads the package. A Go release is the
+# tag. Based on release-publish.yml in temporalio/nexus-connector-inbound-http.
+#
+# PyPI and npm trusted publishing (OIDC) authenticate the uploads. PyPI does
+# not accept a reusable workflow as a trusted publisher, so the upload jobs are
+# in this file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: Package to release
+        type: choice
+        options: [go, python, typescript]
+      ref:
+        description: Branch or commit SHA to release
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          language: ${{ inputs.language }}
+
+      # Pin the commit once so CI, the tag, and the upload cannot diverge if a
+      # branch moves.
+      - name: Resolve commit and version
+        id: resolve
+        env:
+          LANGUAGE: ${{ inputs.language }}
+        run: |
+          echo "version=$(.github/scripts/version.sh "$LANGUAGE")" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: resolve
+    uses: ./.github/workflows/build_and_test.yaml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
+  publish:
+    needs: [resolve, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.language }}/v${{ needs.resolve.outputs.version }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists."
+            exit 1
+          fi
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")
+          if [ "$(printf '%s\n' "$ids" | grep -c .)" -ne 1 ]; then
+            echo "::error::Expected exactly one draft release for $TAG. Run \"Prepare release\" first."
+            exit 1
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ids" \
+            -F draft=false -f make_latest=legacy -f target_commitish="$SHA" >/dev/null
+          echo "Published $TAG at $SHA." >> "$GITHUB_STEP_SUMMARY"
+
+  pypi:
+    needs: [resolve, publish]
+    if: inputs.language == 'python'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          language: python
+
+      - run: mise run build:python
+
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: python/dist/
+
+  npm:
+    needs: [resolve, publish]
+    if: inputs.language == 'typescript'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          language: typescript
+
+      - run: mise run deps:typescript
+
+      - run: mise run build:typescript
+
+      # Trusted publishing needs a recent npm.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          check-latest: true
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      # npm needs a dist-tag other than latest for a pre-release version.
+      - name: Publish with npm trusted publishing
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          dist_tag=latest
+          if [[ $VERSION == *-* ]]; then
+            dist_tag=next
+          fi
+          npm publish "typescript/dist/temporalio-nexus-mcp-$VERSION.tgz" \
+            --access public --tag "$dist_tag" --ignore-scripts

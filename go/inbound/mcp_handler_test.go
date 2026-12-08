@@ -444,6 +444,7 @@ func TestServerOverMCPClient(t *testing.T) {
 	defer func() { _ = session.Close() }()
 
 	require.Equal(t, "test-connector", session.InitializeResult().ServerInfo.Name)
+	require.Equal(t, connectorVersion, session.InitializeResult().ServerInfo.Version)
 	require.NotNil(t, session.InitializeResult().Capabilities.Tools)
 
 	listed, err := session.ListTools(t.Context(), nil)

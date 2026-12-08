@@ -6,6 +6,13 @@ on:
   push:
     branches:
       - main
+  # "Publish release" runs these checks on the commit that it releases.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out instead of the triggering one
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,10 +34,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
           language: ${{ matrix.language }}
+      # The release workflows read this version.
+      - name: Check the version
+        run: .github/scripts/version.sh ${{ matrix.language }}
       - run: mise run deps:${{ matrix.language }}
       - run: mise run lint:${{ matrix.language }}
       - run: mise run test:${{ matrix.language }}
@@ -56,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
