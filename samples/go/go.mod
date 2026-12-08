@@ -7,7 +7,7 @@ replace github.com/temporalio/nexus-connector-mcp/go => ../../go
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/temporalio/nexus-connector-mcp/go v0.0.0-00010101000000-000000000000
-	go.temporal.io/sdk v1.52.1-0.20261207220114-0855ce47cd66
+	go.temporal.io/sdk v1.53.0
 	golang.org/x/oauth2 v0.36.0
 )
 
