@@ -7,6 +7,10 @@
 // The tool name is the registered Nexus operation name. The input and output
 // schemas come from the operation input and output types. Field names and
 // descriptions come from the json and jsonschema struct tags.
+//
+// A tool backed by a Workflow run can ask the MCP client for input with an
+// [Elicitor]. Register adds the get_input_requests and provide_input
+// operations, which the connector calls for the MCP tasks extension.
 package nexusmcp
 
 import (
@@ -116,13 +120,14 @@ func Tool[I, O any](op nexus.Operation[I, O], opts ToolOptions) MarkedTool {
 // [nexus.Service.Register].
 //
 // It returns an error if a tool has an invalid schema, a tool name is empty,
-// list_tools, or starts with __temporal_, or svc already has an operation of
-// the same name.
+// reserved, or starts with __temporal_, or svc already has an operation of
+// the same name. The reserved names are list_tools, get_input_requests, and
+// provide_input.
 func Register(svc *nexus.Service, tools ...MarkedTool) error {
 	if svc == nil {
 		return errors.New("nexusmcp: Register needs a service")
 	}
-	ops := make([]nexus.RegisterableOperation, 0, len(tools)+1)
+	ops := make([]nexus.RegisterableOperation, 0, len(tools)+3)
 	defs := make([]*mcp.Tool, 0, len(tools))
 	for _, t := range tools {
 		marked, ok := t.(*markedTool)
@@ -150,6 +155,7 @@ func Register(svc *nexus.Service, tools ...MarkedTool) error {
 		func(context.Context, nexus.NoValue, nexus.StartOperationOptions) (*mcp.ListToolsResult, error) {
 			return manifest, nil
 		}))
+	ops = append(ops, inputOperations()...)
 	if err := svc.Register(ops...); err != nil {
 		return fmt.Errorf("nexusmcp: %w", err)
 	}

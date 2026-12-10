@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -194,7 +195,7 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 	// TODO(long-nt-tran): check the name against a cached tool list, so
 	// tools/call can start only the operations that list_tools returns.
 	name := req.Params.Name
-	if name == "" || name == wire.ListToolsOperation {
+	if name == "" || slices.Contains(wire.ReservedOperations, name) {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
 	h, err := c.nexus.start(ctx, c.operationID(ctx, prefix, name), name, args, 0)

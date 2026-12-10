@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,19 +17,26 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
+	nexuspb "go.temporal.io/api/nexus/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
+
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 // fakeClient runs Nexus operations in memory.
 //   - list_tools returns the tool list of the service. With blockToolList,
 //     it runs until the read context ends.
 //   - "slow" runs until the read context ends.
+//   - "asks" runs until the read context ends. Its description links it to
+//     the Workflow run asksRun, so it can ask for input.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
 //   - Operations in results return their entry.
+//   - Operations in failures fail with their entry.
 //   - Other operations fail, as an unknown Nexus operation does.
 type fakeClient struct {
 	client.Client
@@ -37,6 +45,7 @@ type fakeClient struct {
 	toolList      string
 	blockToolList bool
 	results       map[string]string
+	failures      map[string]error
 	readError     error
 	starts        []client.StartNexusOperationOptions
 	inputs        []any
@@ -76,6 +85,18 @@ func (c *fakeClient) GetNexusOperationHandle(options client.GetNexusOperationHan
 		return h
 	}
 	return &fakeHandle{parent: c, id: options.OperationID, missing: true}
+}
+
+// lastInput returns the input of the last start of operation, or nil.
+func (c *fakeClient) lastInput(operation string) any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, v := range slices.Backward(c.starts) {
+		if v.Summary == operation {
+			return c.inputs[i]
+		}
+	}
+	return nil
 }
 
 // startedOperations returns the operation names in start order.
@@ -128,16 +149,19 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 	c.mu.Lock()
 	readError, toolList, blockToolList := c.readError, c.toolList, c.blockToolList
 	result, known := c.results[h.operation]
+	failure := c.failures[h.operation]
 	c.mu.Unlock()
 	switch {
 	case readError != nil:
 		return readError
+	case failure != nil:
+		return failure
 	case h.operation == "list_tools" && blockToolList:
 		<-ctx.Done()
 		return ctx.Err()
 	case h.operation == "list_tools":
 		return json.Unmarshal([]byte(toolList), out)
-	case h.operation == "slow":
+	case h.operation == "slow", h.operation == "asks":
 		<-ctx.Done()
 		return ctx.Err()
 	case h.operation == "fails":
@@ -150,8 +174,8 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 	return json.Unmarshal([]byte(result), out)
 }
 
-// Describe reports "slow" as running, "fails" as failed, and other
-// operations as completed, unless status is set.
+// Describe reports "slow" and "asks" as running, "fails" as failed, and
+// other operations as completed, unless status is set.
 func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOptions) (*client.NexusOperationExecutionDescription, error) {
 	if h.missing {
 		return nil, serviceerror.NewNotFound("operation not found")
@@ -161,7 +185,7 @@ func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOpti
 	d.Status = h.status
 	if d.Status == enumspb.NEXUS_OPERATION_EXECUTION_STATUS_UNSPECIFIED {
 		switch h.operation {
-		case "slow":
+		case "slow", "asks":
 			d.Status = enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING
 		case "fails":
 			d.Status = enumspb.NEXUS_OPERATION_EXECUTION_STATUS_FAILED
@@ -171,6 +195,15 @@ func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOpti
 	}
 	if d.Status != enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING {
 		d.CloseTime = time.Unix(200, 0)
+	}
+	if h.operation == "asks" {
+		d.RawInfo = &nexuspb.NexusOperationExecutionInfo{Links: []*commonpb.Link{{
+			Variant: &commonpb.Link_WorkflowEvent_{WorkflowEvent: &commonpb.Link_WorkflowEvent{
+				Namespace:  "handler-ns",
+				WorkflowId: asksRun.WorkflowID,
+				RunId:      asksRun.RunID,
+			}},
+		}}}
 	}
 	return d, nil
 }
@@ -188,11 +221,16 @@ func (h *fakeHandle) Cancel(ctx context.Context, _ client.CancelNexusOperationOp
 	return nil
 }
 
+// asksRun is the Workflow run that backs the "asks" operation.
+var asksRun = wire.WorkflowRun{WorkflowID: "asks-workflow", RunID: "asks-run"}
+
 func newConnector(c *fakeClient, opts Options) *connector {
 	if opts.Service == "" {
 		opts.Endpoint, opts.Service = "ep-a", "svc-a"
 	}
-	opts.Logger = slog.New(slog.DiscardHandler)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
 	}

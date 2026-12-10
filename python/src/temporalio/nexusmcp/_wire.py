@@ -7,6 +7,25 @@ nothing, so it is safe to import in Workflow code.
 LIST_TOOLS_OPERATION = "list_tools"
 """The Nexus operation that returns the MCP tools of a service."""
 
+GET_INPUT_REQUESTS_OPERATION = "get_input_requests"
+"""Returns the pending input requests of the Workflow run behind an operation.
+
+The inbound connector calls it for ``tasks/get``.
+"""
+
+PROVIDE_INPUT_OPERATION = "provide_input"
+"""Sends input responses to the Workflow run behind an operation.
+
+The inbound connector calls it for ``tasks/update``.
+"""
+
+RESERVED_OPERATIONS = (
+    LIST_TOOLS_OPERATION,
+    GET_INPUT_REQUESTS_OPERATION,
+    PROVIDE_INPUT_OPERATION,
+)
+"""The operations of a service that are not tools."""
+
 RESERVED_PREFIX = "__temporal_"
 """Operation and service names with this prefix are reserved for Temporal."""
 
@@ -30,8 +49,8 @@ RESULT_FORMAT_MCP = "mcp"
 def is_tool_name(name: str) -> bool:
     """Report whether name can be a tool name.
 
-    A tool name is not empty. ``list_tools`` and names that start with
-    ``__temporal_`` are reserved.
+    A tool name is not empty. :data:`RESERVED_OPERATIONS` and names that start
+    with ``__temporal_`` are reserved.
 
     Args:
         name: The tool name.
@@ -41,6 +60,6 @@ def is_tool_name(name: str) -> bool:
     """
     return (
         bool(name.strip())
-        and name != LIST_TOOLS_OPERATION
+        and name not in RESERVED_OPERATIONS
         and not name.startswith(RESERVED_PREFIX)
     )

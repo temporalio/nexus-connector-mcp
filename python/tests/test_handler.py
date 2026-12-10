@@ -640,7 +640,7 @@ def test_output_type_without_schema_is_logged(
 
 
 def test_service_handler_rejects_reserved_tool_names() -> None:
-    for name in ["__temporal_op", "list_tools"]:
+    for name in ["__temporal_op", "list_tools", "get_input_requests", "provide_input"]:
 
         class Reserved:
             @nexusmcp.tool()

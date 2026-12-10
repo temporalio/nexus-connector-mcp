@@ -460,13 +460,15 @@ test('serviceHandler rejects a definition that already has list_tools', (t) => {
 });
 
 test('serviceHandler rejects reserved tool names', (t) => {
-  const reserved = nexus.service('reserved', {
-    op: nexus.operation<LookupInput, string>({ name: '__temporal_op' }),
-  });
-  const handler = nexus.serviceHandler(reserved, {
-    op: tool({ handler: async () => '', description: 'Reserved.', inputSchema: LookupInput }),
-  });
-  t.throws(() => serviceHandler(handler), { message: /is reserved/ });
+  for (const name of ['__temporal_op', 'get_input_requests', 'provide_input']) {
+    const reserved = nexus.service('reserved', {
+      op: nexus.operation<LookupInput, string>({ name }),
+    });
+    const handler = nexus.serviceHandler(reserved, {
+      op: tool({ handler: async () => '', description: 'Reserved.', inputSchema: LookupInput }),
+    });
+    t.throws(() => serviceHandler(handler), { message: /is reserved/ }, name);
+  }
 });
 
 test('serviceHandler warns on a tool name outside the MCP naming rules', (t) => {

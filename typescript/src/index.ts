@@ -30,7 +30,7 @@ import type {
   SyncOperationHandler,
 } from 'nexus-rpc';
 import * as z from 'zod';
-import { LIST_TOOLS_OPERATION, RESERVED_PREFIX } from './wire.js';
+import { LIST_TOOLS_OPERATION, RESERVED_OPERATIONS, RESERVED_PREFIX } from './wire.js';
 
 type JSONObjectSchema = Tool['inputSchema'];
 
@@ -81,7 +81,7 @@ export function serviceHandler<Ops extends OperationMap>(handler: ServiceHandler
       continue;
     }
     const name = operation.name || key;
-    if (name.startsWith(RESERVED_PREFIX)) {
+    if (RESERVED_OPERATIONS.includes(name) || name.startsWith(RESERVED_PREFIX)) {
       throw new TypeError(`@temporalio/nexus-mcp: tool name "${name}" is reserved`);
     }
     // The MCP naming rules are recommendations, so the SDK validator only warns.

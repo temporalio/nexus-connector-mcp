@@ -5,6 +5,7 @@ go 1.26.0
 replace github.com/temporalio/nexus-connector-mcp/go => ../../go
 
 require (
+	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/temporalio/nexus-connector-mcp/go v0.0.0-00010101000000-000000000000
 	go.temporal.io/sdk v1.53.0
@@ -13,6 +14,7 @@ require (
 
 require (
 	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
+	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
