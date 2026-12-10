@@ -26,4 +26,4 @@ AI SDK bindings for in-workflow MCP clients to reach a Nexus-backed MCP server w
 
 ## Development
 
-See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -18,4 +18,4 @@ the [Python package](../python). AI SDK bindings for `NexusMCPClient` are in
 
 ## Development
 
-See [CONTRIBUTING.md](../.github/CONTRIBUTING.md).
+See [CONTRIBUTING.md](../CONTRIBUTING.md).
