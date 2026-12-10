@@ -259,6 +259,13 @@ class Described(pydantic.BaseModel):
 class SerializedAlias(pydantic.BaseModel):
     count: int = pydantic.Field(serialization_alias="Count")
 
+    # mypy does not support decorators above @property. Pydantic documents this
+    # ignore for computed fields.
+    @pydantic.computed_field  # type: ignore[prop-decorator]
+    @property
+    def doubled(self) -> int:
+        return self.count * 2
+
 
 _DEFAULT = DataConverter.default
 _PYDANTIC = pydantic_data_converter
@@ -468,14 +475,22 @@ def test_object_type_schemas(
             assert _decode(converter, data, type_) == sample
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The output schema uses the validation mode of pydantic, so it has "
-    "the field name, and the converter encodes the serialization alias.",
-)
-def test_output_schema_matches_serialized_output() -> None:
-    schema = _tool_for(None, SerializedAlias)["outputSchema"]
-    jsonschema.validate(_encode(_PYDANTIC, SerializedAlias(count=1)), schema)
+def test_schemas_follow_the_direction_of_the_data() -> None:
+    """The input schema describes what pydantic reads.
+
+    The output schema describes what pydantic writes: the serialization alias
+    and the computed field.
+    """
+    tool = _tool_for(SerializedAlias, SerializedAlias)
+    _check_schema(tool["inputSchema"], {"count": {"type": "integer"}}, ["count"])
+    _check_schema(
+        tool["outputSchema"],
+        {"Count": {"type": "integer"}, "doubled": {"type": "integer"}},
+        ["Count", "doubled"],
+    )
+    data = _encode(_PYDANTIC, SerializedAlias(count=1))
+    assert data == {"Count": 1, "doubled": 2}
+    jsonschema.validate(data, tool["outputSchema"])
 
 
 def test_tool_without_input_has_empty_object_schema() -> None:
@@ -635,7 +650,7 @@ def test_service_handler_rejects_reserved_tool_names() -> None:
             ) -> str:
                 return ""
 
-        with pytest.raises(ValueError, match="is reserved"):
+        with pytest.raises(ValueError, match="not reserved"):
             nexusmcp.service_handler(Reserved)
 
 

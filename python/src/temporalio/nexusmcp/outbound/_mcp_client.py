@@ -8,17 +8,9 @@ this module.
 import asyncio
 from typing import Any
 
-from ._config import Upstream, is_tool_name
+from temporalio.nexusmcp._wire import RESULT_FORMAT_KEY, RESULT_FORMAT_MCP, is_tool_name
 
-# Marks a Nexus operation result that is already an MCP tool result.
-#
-# call_tool sets this key to "mcp" in the _meta of the upstream tool result and
-# returns the result. The inbound connector and the Workflow client check for
-# the key, remove it, and return the result as the upstream server sent it, with
-# its content, _meta, and isError. They wrap any other result in a new MCP tool
-# result.
-_RESULT_FORMAT_KEY = "io.temporal/resultFormat"
-_RESULT_FORMAT_MCP = "mcp"
+from ._config import Upstream
 
 
 def first_leaf(err: BaseException) -> BaseException:
@@ -125,6 +117,6 @@ async def call_tool(
     # Keep the _meta keys of the upstream and add the result format key.
     tool_result["_meta"] = {
         **tool_result.get("_meta", {}),
-        _RESULT_FORMAT_KEY: _RESULT_FORMAT_MCP,
+        RESULT_FORMAT_KEY: RESULT_FORMAT_MCP,
     }
     return tool_result

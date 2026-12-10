@@ -15,24 +15,16 @@ from mcp.shared.exceptions import MCPError
 
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError, FailureError, is_cancelled_exception
+from temporalio.nexusmcp._wire import (
+    LIST_TOOLS_OPERATION,
+    RESULT_FORMAT_KEY,
+    RESULT_FORMAT_MCP,
+)
 
 __all__ = ["NexusMCPClient", "NexusOperationConfig"]
 
-_LIST_TOOLS_OPERATION = "list_tools"
 # The outbound proxy uses the same default for its Activity timeout.
 _DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = timedelta(minutes=1)
-# Marks a Nexus operation result that is already an MCP tool result.
-#
-# When a tool lives on an upstream MCP server, the outbound proxy calls the
-# upstream tool and gets back an MCP tool result. The proxy sets this key to
-# "mcp" in the _meta of that result and returns the result. call_tool removes
-# the key and returns the result, so the caller gets the upstream result as the
-# upstream server sent it.
-#
-# A Nexus tool that is not behind the proxy returns plain data. call_tool wraps
-# that data in a new MCP tool result.
-_RESULT_FORMAT_KEY = "io.temporal/resultFormat"
-_RESULT_FORMAT_MCP = "mcp"
 
 
 # TODO(long-nt-tran): upstream NexusOperationConfig to SDK so we don't have to
@@ -132,7 +124,7 @@ class NexusMCPClient:
                 read the same result from history.
         """
         config = self._operation_config(nexus_operation_config)
-        value = await self._execute(_LIST_TOOLS_OPERATION, None, config)
+        value = await self._execute(LIST_TOOLS_OPERATION, None, config)
         try:
             manifest = types.ListToolsResult.model_validate(value)
         except pydantic.ValidationError as exc:
@@ -186,7 +178,7 @@ class NexusMCPClient:
         # TODO(long-nt-tran): cache the list_tools result and check the name
         # against it, so call_tool can start only the operations that
         # list_tools returns.
-        if not name or name == _LIST_TOOLS_OPERATION:
+        if not name or name == LIST_TOOLS_OPERATION:
             raise MCPError(types.INVALID_PARAMS, f"Unknown tool {name!r}")
         config = self._operation_config(nexus_operation_config)
         try:
@@ -243,10 +235,7 @@ def _to_call_tool_result(value: Any) -> types.CallToolResult:
     if isinstance(value, dict):
         structured: dict[str, Any] = dict(value)  # pyright: ignore[reportUnknownArgumentType]
         meta = structured.get("_meta")
-        if (
-            isinstance(meta, dict)
-            and meta.get(_RESULT_FORMAT_KEY) == _RESULT_FORMAT_MCP
-        ):
+        if isinstance(meta, dict) and meta.get(RESULT_FORMAT_KEY) == RESULT_FORMAT_MCP:
             return types.CallToolResult.model_validate(
                 _without_result_format(structured, meta)  # pyright: ignore[reportUnknownArgumentType]
             )
@@ -273,7 +262,7 @@ def _without_result_format(
     The key is only for call_tool, so the caller does not get it. An empty
     _meta is removed.
     """
-    rest = {key: item for key, item in meta.items() if key != _RESULT_FORMAT_KEY}
+    rest = {key: item for key, item in meta.items() if key != RESULT_FORMAT_KEY}
     stripped = {key: item for key, item in result.items() if key != "_meta"}
     if rest:
         stripped["_meta"] = rest

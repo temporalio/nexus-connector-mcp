@@ -1,12 +1,13 @@
-"""Nexus handler APIs that expose operations as MCP tools.
+"""Nexus service APIs that expose operations as MCP tools.
 
-:mod:`temporalio.nexusmcp` exports :func:`service_handler` and :func:`tool`.
-Import them from there. This module must stay safe to import in Workflow
-code, because :mod:`temporalio.nexusmcp` imports it.
+:mod:`temporalio.nexusmcp` exports :func:`service`, :func:`service_handler`,
+and :func:`tool`. Import them from there. This module must stay safe to import
+in Workflow code, because :mod:`temporalio.nexusmcp` imports it.
 
 The author keeps the ``nexusrpc`` decorators. The decorators of this module go
 below them on the class, and above them on each operation:
 
+- ``@nexusmcp.service`` on the service definition class adds ``list_tools``.
 - ``@nexusmcp.service_handler`` on the service handler class implements
   ``list_tools``.
 - ``@nexusmcp.tool(...)`` on each operation marks it as an MCP tool.
@@ -15,6 +16,7 @@ below them on the class, and above them on each operation:
 
 import inspect
 import logging
+import typing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar, cast, overload
@@ -26,24 +28,93 @@ import pydantic_core
 from mcp.shared.tool_name_validation import validate_and_warn_tool_name
 from mcp.types import Tool, ToolAnnotations
 
-__all__ = ["service_handler", "tool"]
+from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
 
+__all__ = ["service", "service_handler", "tool"]
+
+ServiceT = TypeVar("ServiceT", bound=type)
 HandlerT = TypeVar("HandlerT", bound=type)
 OperationT = TypeVar("OperationT", bound=Callable[..., Any])
 
 _logger = logging.getLogger(__name__)
-_LIST_TOOLS_OPERATION = "list_tools"
-# Operation names with this prefix are reserved for Temporal.
-_RESERVED_PREFIX = "__temporal_"
 # The attribute that holds the tool options of a marked operation.
 _TOOL_ATTR = "__temporalio_nexusmcp_tool__"
 # The input schema of an operation that takes no input.
 _EMPTY_OBJECT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 # The input type of an operation that takes no input. MCP callers send {} as
 # the arguments of such a tool, and the data converter cannot decode {} as
-# None. With this type, the handler gets {} or None. @nexusmcp.service sets the
-# same type in the service definition.
+# None. With this type, the handler gets {} or None. @nexusmcp.service sets
+# this type in the service definition.
 _NO_INPUT: Any = Any | None
+
+
+def service(cls: ServiceT) -> ServiceT:
+    """Add the ``list_tools`` operation to a Nexus service definition.
+
+    Apply it below ``@nexusrpc.service``. ``list_tools`` takes no input and
+    returns ``{"tools": [...]}``, an MCP ``tools/list`` result.
+
+    An operation with input type ``None`` accepts any input, because MCP
+    callers send ``{}`` as the arguments of a tool without input. Its handler
+    gets ``{}`` or ``None``.
+
+    Args:
+        cls: The Nexus service definition class.
+
+    Returns:
+        The service definition with a ``list_tools`` operation.
+
+    Raises:
+        TypeError: If it is applied above ``@nexusrpc.service``, or the class
+            already declares ``list_tools``.
+    """
+    if nexusrpc.get_service_definition(cls) is not None:
+        raise TypeError(
+            f"{cls.__name__}: apply @nexusmcp.service below @nexusrpc.service"
+        )
+    if LIST_TOOLS_OPERATION in vars(cls) or LIST_TOOLS_OPERATION in getattr(
+        cls, "__annotations__", {}
+    ):
+        raise TypeError(
+            f"{cls.__name__} must not declare {LIST_TOOLS_OPERATION}; "
+            "@nexusmcp.service adds it"
+        )
+    _accept_any_input(cls)
+    setattr(
+        cls,
+        LIST_TOOLS_OPERATION,
+        nexusrpc.Operation[None, dict[str, Any]](
+            name=LIST_TOOLS_OPERATION,
+            input_type=type(None),
+            output_type=dict[str, Any],
+        ),
+    )
+    return cls
+
+
+def _accept_any_input(cls: type) -> None:
+    """Change the input type of each operation without input to _NO_INPUT.
+
+    MCP callers send {} as the arguments of a tool without input. The data
+    converter decodes the input with the type of the service definition, and it
+    cannot decode {} as None.
+    """
+    operation: Any = nexusrpc.Operation
+    annotations = inspect.get_annotations(cls, eval_str=True)
+    changed = False
+    for name, hint in annotations.items():
+        if typing.get_origin(hint) is nexusrpc.Operation:
+            input_type, output_type = typing.get_args(hint)
+            if input_type is type(None):
+                annotations[name] = operation[_NO_INPUT, output_type]
+                changed = True
+    if changed:
+        cls.__annotations__ = annotations
+    for value in vars(cls).values():
+        if isinstance(value, nexusrpc.Operation):
+            op = typing.cast(nexusrpc.Operation[Any, Any], value)
+            if op.input_type is type(None):
+                op.input_type = _NO_INPUT
 
 
 @dataclass(frozen=True)
@@ -106,9 +177,9 @@ def _service_handler(cls: HandlerT) -> HandlerT:
             f"{cls.__name__}: apply @nexusmcp.service_handler below "
             "@nexusrpc.handler.service_handler"
         )
-    if _LIST_TOOLS_OPERATION in vars(cls):
+    if LIST_TOOLS_OPERATION in vars(cls):
         raise TypeError(
-            f"{cls.__name__} must not implement {_LIST_TOOLS_OPERATION}; "
+            f"{cls.__name__} must not implement {LIST_TOOLS_OPERATION}; "
             "@nexusmcp.service_handler adds it"
         )
     # Check the marked operations now, so a bad tool fails at Worker start,
@@ -123,14 +194,14 @@ def _service_handler(cls: HandlerT) -> HandlerT:
             _input_schema(op.name, op.input_type)
             _object_schema(op.output_type, tool_name=op.name)
 
-    @nexusrpc.handler.sync_operation(name=_LIST_TOOLS_OPERATION)
+    @nexusrpc.handler.sync_operation(name=LIST_TOOLS_OPERATION)
     async def list_tools(
         self: Any, ctx: nexusrpc.handler.StartOperationContext, input: None
     ) -> dict[str, Any]:
         """Return the MCP tool definitions of this service."""
         return _manifest(type(self))
 
-    setattr(cls, _LIST_TOOLS_OPERATION, list_tools)
+    setattr(cls, LIST_TOOLS_OPERATION, list_tools)
     return cls
 
 
@@ -192,7 +263,7 @@ def _manifest(handler_class: type) -> dict[str, Any]:
         raise TypeError(f"{handler_class.__name__} is not a Nexus service handler")
     tools: list[dict[str, Any]] = []
     for op in definition.operation_definitions.values():
-        if op.name == _LIST_TOOLS_OPERATION:
+        if op.name == LIST_TOOLS_OPERATION:
             continue
         method = getattr(handler_class, op.method_name or op.name, None)
         options = _tool_options(method)
@@ -224,8 +295,8 @@ def _check_tool_name(name: str) -> None:
     The MCP SDK validator only logs a warning, because the MCP naming rules are
     recommendations.
     """
-    if name == _LIST_TOOLS_OPERATION or name.startswith(_RESERVED_PREFIX):
-        raise ValueError(f"Tool name {name!r} is reserved")
+    if not is_tool_name(name):
+        raise ValueError(f"Tool name {name!r} must be non-empty and not reserved")
     validate_and_warn_tool_name(name)
 
 
@@ -234,7 +305,7 @@ def _input_schema(name: str, input_type: Any) -> dict[str, Any]:
     if input_type in (None, type(None), _NO_INPUT):
         return dict(_EMPTY_OBJECT_SCHEMA)
     try:
-        schema = _json_schema(input_type)
+        schema = _json_schema(input_type, "validation")
     except (pydantic.PydanticUserError, TypeError, ValueError) as err:
         raise ValueError(
             f"Tool {name!r}: cannot generate an input schema: {err}"
@@ -257,7 +328,9 @@ def _object_schema(
     if output_type in (None, type(None), Any):
         return None
     try:
-        schema = _json_schema(output_type)
+        # The data converter writes the output, so the schema describes what
+        # pydantic writes: serialization aliases and computed fields.
+        schema = _json_schema(output_type, "serialization")
     except (pydantic.PydanticUserError, TypeError, ValueError) as err:
         if tool_name is not None:
             _logger.warning(
@@ -269,15 +342,20 @@ def _object_schema(
     return schema if schema.get("type") == "object" else None
 
 
-def _json_schema(type_: Any) -> dict[str, Any]:
+def _json_schema(
+    type_: Any, mode: Literal["validation", "serialization"]
+) -> dict[str, Any]:
     """Return the JSON schema of a type, with the root definition inline.
+
+    The validation mode describes the JSON that pydantic reads. The
+    serialization mode describes the JSON that pydantic writes.
 
     For a recursive type, pydantic returns a root ``$ref`` into ``$defs``. MCP
     needs ``type: object`` at the root of a tool schema, so this copies the
     referenced definition into the root. ``$defs`` stays, so the references
     inside the definition still resolve.
     """
-    schema = pydantic.TypeAdapter(type_).json_schema()
+    schema = pydantic.TypeAdapter(type_).json_schema(mode=mode)
     ref = schema.get("$ref")
     prefix = "#/$defs/"
     if not isinstance(ref, str) or not ref.startswith(prefix):
