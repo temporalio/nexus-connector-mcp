@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
@@ -36,6 +37,9 @@ var (
 // The path of the resource URL routes to handler. Raw tokens do not enter
 // Temporal.
 func withOAuth(handler http.Handler) (http.Handler, error) {
+	if *resource == "" || *issuer == "" || *audience == "" {
+		return nil, errors.New("-resource, -issuer, and -audience are required")
+	}
 	resourceURL, err := url.Parse(*resource)
 	if err != nil {
 		return nil, err
