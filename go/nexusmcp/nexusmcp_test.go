@@ -285,6 +285,11 @@ type (
 		Duration time.Duration `json:"duration"`
 		Any      any           `json:"any"`
 	}
+	timePointers struct {
+		Time     *time.Time            `json:"time"`
+		Times    []*time.Time          `json:"times"`
+		TimeByID map[string]*time.Time `json:"time_by_id"`
+	}
 	opaque interface{ opaque() }
 
 	// The data converter encodes these types in another way than their Go
@@ -460,17 +465,26 @@ func TestSchemaForType(t *testing.T) {
 		},
 		// A nil pointer output has no structured content.
 		"struct pointer output": noOutputSchema[*item](),
-		"map":                   objectType(map[string]int{"a": 1}, shape{Properties: map[string]string{}}, nil),
-		"string input":          rejectedInput[string]("must be a struct or a map with string keys"),
-		"int input":             rejectedInput[int]("must be a struct or a map with string keys"),
-		"slice input":           rejectedInput[[]item]("must be a struct or a map with string keys"),
-		"any input":             rejectedInput[any]("must be a struct or a map with string keys"),
-		"interface input":       rejectedInput[opaque]("must be a struct or a map with string keys"),
-		"string output":         noOutputSchema[string](),
-		"int output":            noOutputSchema[int](),
-		"slice output":          noOutputSchema[[]item](),
-		"any output":            noOutputSchema[any](),
-		"no output":             noOutputSchema[nexus.NoValue](),
+		"map input": func(t *testing.T) {
+			t.Parallel()
+
+			input, _, err := toolSchemas[map[string]int, item](t)
+			require.NoError(t, err)
+			require.Equal(t, shape{Properties: map[string]string{}}, shapeOf(t, input))
+			validate(t, input, map[string]int{"a": 1})
+		},
+		// A nil map output encodes as null, so it has no structured content.
+		"map output":      noOutputSchema[map[string]int](),
+		"string input":    rejectedInput[string]("must be a struct or a map with string keys"),
+		"int input":       rejectedInput[int]("must be a struct or a map with string keys"),
+		"slice input":     rejectedInput[[]item]("must be a struct or a map with string keys"),
+		"any input":       rejectedInput[any]("must be a struct or a map with string keys"),
+		"interface input": rejectedInput[opaque]("must be a struct or a map with string keys"),
+		"string output":   noOutputSchema[string](),
+		"int output":      noOutputSchema[int](),
+		"slice output":    noOutputSchema[[]item](),
+		"any output":      noOutputSchema[any](),
+		"no output":       noOutputSchema[nexus.NoValue](),
 
 		// Properties.
 		"primitives": objectType(primitives{S: "s", I: 1, I64: 2, F: 1.5, B: true}, shape{
@@ -519,6 +533,15 @@ func TestSchemaForType(t *testing.T) {
 			Properties: map[string]string{"time": "string", "duration": "integer"},
 			Required:   []string{"time", "duration", "any"},
 		}, nil),
+		// *time.Time encodes as a string or null, also inside slices and maps.
+		"time pointers": objectType(timePointers{
+			Time:     new(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+			Times:    []*time.Time{new(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))},
+			TimeByID: map[string]*time.Time{"a": new(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))},
+		}, shape{
+			Properties: map[string]string{"time": "null|string", "times": "null|array", "time_by_id": "object"},
+			Required:   []string{"time", "times", "time_by_id"},
+		}, map[string]string{"time_by_id": "null|object"}),
 
 		// Types that the data converter encodes in another way than their Go
 		// fields.

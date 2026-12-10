@@ -62,8 +62,8 @@ func (*markedTool) isMarkedTool() {}
 // The input type must have an object JSON schema: a struct, a pointer to a
 // struct, or a map with string keys. An operation without input has an
 // empty-object schema. Only an object output type gets an output schema,
-// because other outputs become text content. A pointer output type gets no
-// output schema, because a nil output has no structured content.
+// because other outputs become text content. A pointer or map output type
+// gets no output schema, because a nil output has no structured content.
 //
 // The schema describes the Go fields of a type. The data converter encodes
 // some types in another way: proto messages with protojson, types with JSON
@@ -188,11 +188,15 @@ func outputSchema(t reflect.Type) (*jsonschema.Schema, error) {
 	if t == noValueType || t.Kind() == reflect.Interface {
 		return nil, nil
 	}
-	// MCP has no schema for an output that can be null.
-	// TODO(long-nt-tran): keep the output schema of a pointer output, and
-	// return a tool error for a nil output.
-	if t.Kind() == reflect.Pointer {
+	// MCP has no schema for an output that can be null. A nil pointer and a
+	// nil map both encode as null.
+	// TODO(long-nt-tran): keep the output schema of a pointer or map output,
+	// and return a tool error for a nil output.
+	switch t.Kind() {
+	case reflect.Pointer:
 		return nil, fmt.Errorf("output type %s is a pointer, and a nil output has no structured content", t)
+	case reflect.Map:
+		return nil, fmt.Errorf("output type %s is a map, and a nil output has no structured content", t)
 	}
 	schema, err := jsonschema.ForType(t, nil)
 	if err != nil {
@@ -235,6 +239,11 @@ func unsupportedType(t reflect.Type, output bool) string {
 }
 
 func unsupported(t reflect.Type, output bool, seen map[reflect.Type]bool) string {
+	// A pointer encodes as its element or as null. Check the element, so that
+	// *time.Time matches timeType.
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	if seen[t] {
 		return ""
 	}
@@ -244,10 +253,7 @@ func unsupported(t reflect.Type, output bool, seen map[reflect.Type]bool) string
 	if t == timeType || t == noValueType || t.Kind() == reflect.Interface {
 		return ""
 	}
-	pointer := t
-	if t.Kind() != reflect.Pointer {
-		pointer = reflect.PointerTo(t)
-	}
+	pointer := reflect.PointerTo(t)
 	switch {
 	case pointer.Implements(protoMessageType):
 		return fmt.Sprintf("%s is a proto message, which the data converter encodes with protojson", t)
@@ -261,7 +267,7 @@ func unsupported(t reflect.Type, output bool, seen map[reflect.Type]bool) string
 			return fmt.Sprintf("%s encodes as a base64 string", t)
 		}
 		return unsupported(t.Elem(), output, seen)
-	case reflect.Pointer, reflect.Array, reflect.Map:
+	case reflect.Array, reflect.Map:
 		return unsupported(t.Elem(), output, seen)
 	case reflect.Struct:
 		for field := range t.Fields() {
