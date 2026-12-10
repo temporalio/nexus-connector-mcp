@@ -101,4 +101,4 @@ and do not retry.
 
 ## Development
 
-See [CONTRIBUTING.md](../.github/CONTRIBUTING.md).
+See [CONTRIBUTING.md](../CONTRIBUTING.md).

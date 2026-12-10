@@ -1,5 +1,8 @@
 # AGENTS.md
 
+[CONTRIBUTING.md](CONTRIBUTING.md) is the guide for setup, tests, and pull requests. This file adds
+the rules for agents.
+
 ## Git Workflow
 
 ### Branch and PR Requirements
@@ -11,8 +14,8 @@
 
 ### Commit Requirements
 
-- When possible, use `[pkg]: <what changed>` for the first line of the commit message. `pkg` is the
-  package or area, for example `[go/inbound]`, `[python]`, `[typescript]`, or `[ci]`.
+- Use the pull request title format in [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) for the
+  first line of the commit message, for example `[Inbound][Go] <what changed>` or `[ci] <what changed>`.
 - Do not add co-author attribution for AI agents.
 - Run `mise run format` before committing.
 
@@ -48,8 +51,8 @@ mise run lint:python
 mise run build:typescript
 
 # Run a single test
-cd go && go test ./inbound/... -run TestNewServerNotImplemented
-cd python && uv run pytest tests/test_stubs.py -k proxy
+cd go && go test ./inbound/... -run TestOperationIDs
+cd python && uv run pytest tests/test_workflow.py -k <pattern>
 ```
 
 ## Code Style & Conventions
