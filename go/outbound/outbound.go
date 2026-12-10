@@ -24,12 +24,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
-)
 
-const (
-	listToolsOperation = "list_tools"
-	// reservedPrefix starts names that Temporal reserves.
-	reservedPrefix = "__temporal_"
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 // ClientFactory connects to an upstream MCP server over HTTP or stdio. The
@@ -100,16 +96,10 @@ func NewPlugin(opts Options) (worker.Plugin, error) {
 	return p, nil
 }
 
-// isToolName reports whether name can be an upstream tool name. list_tools
-// and names that start with __temporal_ are reserved.
-func isToolName(name string) bool {
-	return strings.TrimSpace(name) != "" && name != listToolsOperation && !strings.HasPrefix(name, reservedPrefix)
-}
-
 // prepareUpstream validates u and returns a copy that later changes by the
 // caller do not affect.
 func prepareUpstream(u Upstream) (Upstream, error) {
-	if strings.TrimSpace(u.Service) == "" || strings.HasPrefix(u.Service, reservedPrefix) {
+	if strings.TrimSpace(u.Service) == "" || strings.HasPrefix(u.Service, wire.ReservedPrefix) {
 		return u, fmt.Errorf("outbound: Upstream.Service %q must be non-empty and not reserved", u.Service)
 	}
 	if u.ClientFactory == nil {
@@ -117,7 +107,7 @@ func prepareUpstream(u Upstream) (Upstream, error) {
 	}
 	u.ActivityOptionsOverrides = maps.Clone(u.ActivityOptionsOverrides)
 	for name, o := range u.ActivityOptionsOverrides {
-		if !isToolName(name) {
+		if !wire.IsToolName(name) {
 			return u, fmt.Errorf("outbound: Upstream %q: tool name %q in ActivityOptionsOverrides must be non-empty and not reserved", u.Service, name)
 		}
 		if o.ID != "" || o.TaskQueue != "" || o.ActivityIDConflictPolicy != 0 || o.ActivityIDReusePolicy != 0 {

@@ -10,28 +10,11 @@ import (
 	"maps"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 const (
-	// ListToolsOperation is the Nexus operation that returns the MCP tools of
-	// a service as an [mcp.ListToolsResult].
-	ListToolsOperation = "list_tools"
-
-	// ResultFormatKey marks an operation result that is already an MCP tool
-	// result.
-	//
-	// When a tool lives on an upstream MCP server, the outbound proxy calls
-	// the upstream tool and gets back an MCP tool result. The proxy sets this
-	// key to [ResultFormatMCP] in the _meta of that result and returns the
-	// result. [Result] removes the key and returns the result, so the client
-	// gets the upstream result as the upstream server sent it.
-	//
-	// A Nexus tool that is not behind the proxy returns plain data. [Result]
-	// wraps that data in a new MCP tool result.
-	ResultFormatKey = "io.temporal/resultFormat"
-	// ResultFormatMCP is the value of [ResultFormatKey] for an MCP tool result.
-	ResultFormatMCP = "mcp"
-
 	// maxErrorInputChars limits how much of the input a Decode error shows.
 	maxErrorInputChars = 200
 )
@@ -58,7 +41,7 @@ func Decode(data []byte, value any) error {
 }
 
 // Result maps an operation result to an MCP tool result.
-//   - An object whose _meta sets [ResultFormatKey] to [ResultFormatMCP] is
+//   - An object whose _meta sets [wire.ResultFormatKey] to [wire.ResultFormatMCP] is
 //     already an MCP tool result. It becomes that result without the key.
 //   - An object becomes structured content plus its JSON text.
 //   - A string becomes text content.
@@ -66,7 +49,7 @@ func Decode(data []byte, value any) error {
 func Result(value any) (*mcp.CallToolResult, error) {
 	switch value := value.(type) {
 	case map[string]any:
-		if meta, ok := value["_meta"].(map[string]any); ok && meta[ResultFormatKey] == ResultFormatMCP {
+		if meta, ok := value["_meta"].(map[string]any); ok && meta[wire.ResultFormatKey] == wire.ResultFormatMCP {
 			return mcpResult(value, meta)
 		}
 		text, err := json.MarshalIndent(value, "", "  ")
@@ -87,13 +70,13 @@ func Result(value any) (*mcp.CallToolResult, error) {
 	}
 }
 
-// mcpResult decodes value, an MCP tool result, without [ResultFormatKey] in
+// mcpResult decodes value, an MCP tool result, without [wire.ResultFormatKey] in
 // its _meta. The key is only for the connector, so the client does not get it.
 // An empty _meta is removed.
 func mcpResult(value, meta map[string]any) (*mcp.CallToolResult, error) {
 	stripped := maps.Clone(value)
 	rest := maps.Clone(meta)
-	delete(rest, ResultFormatKey)
+	delete(rest, wire.ResultFormatKey)
 	delete(stripped, "_meta")
 	if len(rest) > 0 {
 		stripped["_meta"] = rest

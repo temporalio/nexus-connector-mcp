@@ -36,6 +36,8 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 // fakeUpstream answers tools/list and tools/call for a real MCP client
@@ -288,7 +290,7 @@ func TestListToolsResultHasOnlyTools(t *testing.T) {
 	env.ExecuteWorkflow(func(ctx workflow.Context) (map[string]json.RawMessage, error) {
 		var result map[string]json.RawMessage
 		err := workflow.NewNexusClient("endpoint", u.Service).
-			ExecuteOperation(ctx, listToolsOperation, nil, workflow.NexusOperationOptions{}).
+			ExecuteOperation(ctx, wire.ListToolsOperation, nil, workflow.NexusOperationOptions{}).
 			Get(ctx, &result)
 		return result, err
 	})
@@ -811,7 +813,7 @@ func TestCallActivityReturnsMarkedToolResult(t *testing.T) {
 	require.Len(t, result.Content, 2)
 	// The proxy keeps the _meta keys of the upstream and adds the result
 	// format key.
-	require.Equal(t, mcp.Meta{"trace": "id", resultFormatKey: resultFormatMCP}, result.Meta)
+	require.Equal(t, mcp.Meta{"trace": "id", wire.ResultFormatKey: wire.ResultFormatMCP}, result.Meta)
 	require.Eventually(t, func() bool { return closes.Load() == 1 }, time.Second, time.Millisecond)
 }
 
@@ -826,7 +828,7 @@ func TestCallActivitySendsEmptyContentArray(t *testing.T) {
 	require.JSONEq(t, `[]`, string(result["content"]))
 	var meta map[string]any
 	require.NoError(t, json.Unmarshal(result["_meta"], &meta))
-	require.Equal(t, map[string]any{resultFormatKey: resultFormatMCP}, meta)
+	require.Equal(t, map[string]any{wire.ResultFormatKey: wire.ResultFormatMCP}, meta)
 }
 
 func TestCallActivityRejectsIncompleteResults(t *testing.T) {
