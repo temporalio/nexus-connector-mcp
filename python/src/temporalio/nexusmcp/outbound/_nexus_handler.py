@@ -49,14 +49,10 @@ from temporalio.nexus import (
     temporal_operation,
 )
 from temporalio.nexus import info as nexus_info
+from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
 from temporalio.service import RPCError, RPCStatusCode
 
-from ._config import (
-    LIST_TOOLS_OPERATION,
-    FailureClassification,
-    Upstream,
-    is_tool_name,
-)
+from ._config import FailureClassification, Upstream
 from ._mcp_client import ProtocolError, call_tool, first_leaf
 from ._tool_cache import (
     ToolCache,

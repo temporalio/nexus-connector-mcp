@@ -8,16 +8,13 @@ from typing import Any
 
 from mcp.client import Client
 
+from temporalio.nexusmcp._wire import RESERVED_PREFIX, is_tool_name
+
 ClientFactory = Callable[[], AbstractAsyncContextManager[Client]]
 """Connects to an upstream MCP server over HTTP or stdio.
 
 The factory owns the transport, destination, and credentials.
 """
-
-LIST_TOOLS_OPERATION = "list_tools"
-
-# Names with this prefix are reserved for Temporal.
-_RESERVED_PREFIX = "__temporal_"
 
 # start_activity keyword options that an override can set. The proxy sets the
 # Activity ID, task queue, conflict and reuse policies, result type, and RPC
@@ -84,7 +81,7 @@ class Upstream:
             TypeError: If the client factory is not callable, or an override
                 sets a connector-owned option.
         """
-        if not self.service.strip() or self.service.startswith(_RESERVED_PREFIX):
+        if not self.service.strip() or self.service.startswith(RESERVED_PREFIX):
             raise ValueError(
                 f"Upstream service {self.service!r} must be non-empty and not reserved"
             )
@@ -126,15 +123,3 @@ class Options:
     """
 
     upstreams: Sequence[Upstream]
-
-
-def is_tool_name(name: str) -> bool:
-    """Report whether name can be an upstream tool name.
-
-    ``list_tools`` and names that start with ``__temporal_`` are reserved.
-    """
-    return (
-        bool(name.strip())
-        and name != LIST_TOOLS_OPERATION
-        and not name.startswith(_RESERVED_PREFIX)
-    )
