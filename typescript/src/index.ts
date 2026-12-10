@@ -30,10 +30,7 @@ import type {
   SyncOperationHandler,
 } from 'nexus-rpc';
 import * as z from 'zod';
-
-const LIST_TOOLS_OPERATION = 'list_tools';
-// Operation names with this prefix are reserved for Temporal.
-const RESERVED_PREFIX = '__temporal_';
+import { LIST_TOOLS_OPERATION, RESERVED_PREFIX } from './wire.js';
 
 type JSONObjectSchema = Tool['inputSchema'];
 
@@ -124,7 +121,13 @@ export interface ToolOptions<I, O> {
   meta?: Record<string, unknown>;
 }
 
-/** The tool definition of each marked handler, without the name. */
+/**
+ * The tool definition of each handler that {@link tool} returned, without the name.
+ *
+ * The key is the handler that tool() returns, not the handler in the options. So the
+ * mark applies to the one operation that registers it. Another operation that
+ * registers the same function is not a tool.
+ */
 const markedTools = new WeakMap<object, Omit<Tool, 'name'>>();
 
 /**
@@ -133,7 +136,8 @@ const markedTools = new WeakMap<object, Omit<Tool, 'name'>>();
  * The JSON schemas come from the Zod schemas. Only an object output schema is
  * published, because other outputs become text content.
  *
- * @returns The handler, to register on the Nexus service handler.
+ * @returns A new handler that runs `options.handler`. Register it on one operation of
+ *   the Nexus service handler. Call tool() again for each operation that is a tool.
  * @throws TypeError if the input schema does not describe an object, or a schema
  *   has no JSON Schema form.
  */
@@ -154,8 +158,26 @@ export function tool<I, O>(options: ToolOptions<I, O>): OperationHandler<I, O> |
     ...(options.annotations === undefined ? {} : { annotations: options.annotations }),
     ...(options.meta === undefined ? {} : { _meta: options.meta }),
   };
-  markedTools.set(options.handler, definition);
-  return options.handler;
+  const handler = forward(options.handler);
+  markedTools.set(handler, definition);
+  return handler;
+}
+
+/**
+ * Return a new handler that calls handler.
+ *
+ * The methods run on the original handler, so `this` is unchanged.
+ */
+function forward<I, O>(
+  handler: OperationHandler<I, O> | SyncOperationHandler<I, O>,
+): OperationHandler<I, O> | SyncOperationHandler<I, O> {
+  if (typeof handler === 'function') {
+    return (ctx, input) => handler(ctx, input);
+  }
+  return {
+    start: (ctx, input) => handler.start(ctx, input),
+    cancel: (ctx, token) => handler.cancel(ctx, token),
+  };
 }
 
 /** Report whether schema describes an operation without input. */

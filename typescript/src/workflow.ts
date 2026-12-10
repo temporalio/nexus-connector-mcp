@@ -23,8 +23,8 @@ import {
   type NexusServiceClient,
   type StartNexusOperationOptions,
 } from '@temporalio/workflow';
+import { LIST_TOOLS_OPERATION, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
 
-const LIST_TOOLS_OPERATION = 'list_tools';
 // The outbound proxy uses the same default for its Activity timeout.
 const DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = '1 minute';
 // The fields of a list_tools result that NexusMCPClient checks. Every other field
@@ -42,18 +42,6 @@ const ToolListSchema = z.object({
     }),
   ),
 });
-// Marks a Nexus operation result that is already an MCP tool result.
-//
-// When a tool lives on an upstream MCP server, the outbound proxy calls the
-// upstream tool and gets back an MCP tool result. The proxy sets this key to
-// "mcp" in the _meta of that result and returns the result. callTool removes the
-// key and returns the result, so the caller gets the upstream result as the
-// upstream server sent it.
-//
-// A Nexus tool that is not behind the proxy returns plain data. callTool wraps
-// that data in a new MCP tool result.
-const RESULT_FORMAT_KEY = 'io.temporal/resultFormat';
-const RESULT_FORMAT_MCP = 'mcp';
 
 const NEXUS_OPERATION_OPTION_KEYS = [
   'scheduleToCloseTimeout',

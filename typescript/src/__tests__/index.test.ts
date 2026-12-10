@@ -355,12 +355,75 @@ test('list_tools lists only marked operations, by operation name', async (t) => 
   t.deepEqual(tools.map((tool) => tool.name).sort(), ['lookup', 'lookup-named']);
 });
 
-test('tool returns the handler as given', (t) => {
-  const handler = {
-    start: async () => nexus.HandlerStartOperationResult.async('token'),
-    cancel: async () => {},
-  } satisfies nexus.OperationHandler<LookupInput, LookupOutput>;
-  t.is<unknown, unknown>(tool({ handler, description: 'Look up.', inputSchema: LookupInput }), handler);
+test('a function shared by two operations is a tool only where tool() marks it', async (t) => {
+  const files = nexus.service('files', {
+    read: nexus.operation<LookupInput, LookupOutput>(),
+    remove: nexus.operation<LookupInput, LookupOutput>(),
+  });
+  const generic = async (): Promise<LookupOutput> => ({ number: 1 });
+  const handler = serviceHandler(
+    nexus.serviceHandler(files, {
+      read: tool({ handler: generic, description: 'Read.', inputSchema: LookupInput }),
+      remove: generic,
+    }),
+  );
+  const { tools } = await listTools(handler);
+  t.deepEqual(
+    tools.map((tool) => tool.name),
+    ['read'],
+  );
+  const result = await handler.getOperationHandler('remove').start({} as nexus.StartOperationContext, { topic: 'x' });
+  t.deepEqual(result, nexus.HandlerStartOperationResult.sync({ number: 1 }));
+});
+
+test('each tool() call keeps its own definition', async (t) => {
+  const files = nexus.service('files', {
+    read: nexus.operation<LookupInput, LookupOutput>(),
+    remove: nexus.operation<{ path: string }, LookupOutput>(),
+  });
+  const generic = async (): Promise<LookupOutput> => ({ number: 1 });
+  const handler = serviceHandler(
+    nexus.serviceHandler(files, {
+      read: tool({ handler: generic, description: 'Read.', inputSchema: LookupInput }),
+      remove: tool({ handler: generic, description: 'Remove.', inputSchema: z.object({ path: z.string() }) }),
+    }),
+  );
+  const { tools } = await listTools(handler);
+  t.deepEqual(
+    tools.map((tool) => [tool.name, tool.description, Object.keys(tool.inputSchema.properties ?? {})]),
+    [
+      ['read', 'Read.', ['topic']],
+      ['remove', 'Remove.', ['path']],
+    ],
+  );
+});
+
+test('the handler from tool() runs the original handler', async (t) => {
+  // A private field fails if a method runs with a different `this`.
+  class TokenHandler implements nexus.OperationHandler<LookupInput, LookupOutput> {
+    readonly #cancelled: string[] = [];
+    get cancelled(): string[] {
+      return this.#cancelled;
+    }
+    async start(): Promise<nexus.HandlerStartOperationResult<LookupOutput>> {
+      return nexus.HandlerStartOperationResult.async(`token-${this.#cancelled.length}`);
+    }
+    async cancel(_ctx: nexus.CancelOperationContext, token: string): Promise<void> {
+      this.#cancelled.push(token);
+    }
+  }
+  const original = new TokenHandler();
+  const lookupService = nexus.service('lookup', { lookup: nexus.operation<LookupInput, LookupOutput>() });
+  const handler = serviceHandler(
+    nexus.serviceHandler(lookupService, {
+      lookup: tool({ handler: original, description: 'Look up.', inputSchema: LookupInput }),
+    }),
+  );
+  const operation = handler.getOperationHandler('lookup');
+  const result = await operation.start({} as nexus.StartOperationContext, { topic: 'x' });
+  t.deepEqual(result, nexus.HandlerStartOperationResult.async('token-0'));
+  await operation.cancel({} as nexus.CancelOperationContext, 'token-0');
+  t.deepEqual(original.cancelled, ['token-0']);
 });
 
 test('tool definitions carry metadata', async (t) => {
