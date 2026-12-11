@@ -54,14 +54,7 @@ jobs:
             echo "::error::Tag $TAG does not match the $language version $version. Delete the tag and use the release workflows (see RELEASE.md)."
             exit 1
           fi
-          on_branch=false
-          for branch in origin/main $(git for-each-ref --format='%(refname:short)' 'refs/remotes/origin/release/*'); do
-            if git merge-base --is-ancestor HEAD "$branch"; then
-              on_branch=true
-              break
-            fi
-          done
-          if [ "$on_branch" != "true" ]; then
+          if ! .github/scripts/check-release-branch.sh; then
             echo "::error::Tag $TAG is not on main or a release/* branch. Delete the tag and use the release workflows (see RELEASE.md)."
             exit 1
           fi

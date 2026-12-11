@@ -53,7 +53,7 @@ not valid.
 ### 2. Prepare the release
 
 Run the **Prepare release** workflow with the language and `ref`. `ref` is a branch or commit SHA,
-and defaults to `main`.
+and defaults to `main`. The commit must be on `main` or a `release/*` branch.
 
 ```sh
 gh workflow run release-prepare.yml -f language=python -f ref=main
@@ -99,6 +99,7 @@ workflow run.
 | **Prepare release** fails because a draft exists | Delete the draft, or publish it with step 4. |
 | CI fails in **Publish release** | Merge a fix to `ref`, then run **Publish release** again. If the fix changes the version, delete the draft and start from step 1. |
 | The upload fails after the tag exists | Re-run the failed job. |
+| `ref` is not on `main` or a `release/*` branch | Merge the change to `main` or a `release/*` branch, then run the workflow again with that branch. |
 | `ref` moved after step 2 | **Publish release** tags the commit it resolved and checked. That commit must still have the same version. |
 | **Release tag guard** fails | Delete the tag and the release, then follow the steps above. |
 

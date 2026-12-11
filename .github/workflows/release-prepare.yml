@@ -32,7 +32,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Check release branch
+        run: |
+          if ! .github/scripts/check-release-branch.sh; then
+            echo "::error::The ref must be on main or a release/* branch (see RELEASE.md)."
+            exit 1
+          fi
 
       - uses: ./.github/actions/setup
         with:
