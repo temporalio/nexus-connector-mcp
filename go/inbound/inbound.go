@@ -1,8 +1,8 @@
 // Package inbound serves Nexus operations as MCP tools.
 //
 // [NewServer] returns a standard [mcp.Server]. The user supplies the Temporal
-// client, the Nexus endpoint and service, authentication middleware, and the
-// server lifecycle. The user serves the returned server over Streamable HTTP
+// client, the Nexus services and their endpoints, authentication middleware,
+// and the server lifecycle. The user serves the returned server over Streamable HTTP
 // or stdio with the MCP SDK transports.
 //
 // Each tool call starts a standalone Nexus operation in the connector
@@ -27,6 +27,16 @@ import (
 // a task.
 const NeverReturnTask time.Duration = -1
 
+// Service is one route from the connector to a Nexus service.
+type Service struct {
+	// Name is the Nexus service name. Required.
+	Name string
+
+	// Endpoint is the Nexus endpoint name used to reach the service.
+	// Required.
+	Endpoint string
+}
+
 // Options configures [NewServer].
 type Options struct {
 	// Client is the Temporal client. The connector starts the Nexus
@@ -34,13 +44,17 @@ type Options struct {
 	// must match the payload encoding of the Nexus handlers.
 	Client client.Client
 
-	// Endpoint is the Nexus endpoint name used to reach Service. Required.
-	Endpoint string
+	// Services lists the Nexus services whose tools the connector serves.
+	// At least one is required, and each name can appear once. tools/list
+	// merges the tools of all services. tools/call starts the operation of
+	// the service that lists the tool.
+	Services []Service
 
-	// Service is the Nexus service name. tools/list returns the tools of
-	// this service, and tools/call starts the operation with the tool name.
-	// Required.
-	Service string
+	// PrefixToolNames exposes every tool as {service}_{tool}. When false, a
+	// tool keeps its name, unless more than one service lists that name.
+	// Each of those tools then gets the prefix, and the connector logs a
+	// warning. Set it to keep tool names stable when services are added.
+	PrefixToolNames bool
 
 	// ConnectorName is an optional logical deployment name. Use the same
 	// name across replicas.
@@ -74,8 +88,8 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	if opts.Client == nil {
 		return nil, errors.New("inbound: Options.Client is required")
 	}
-	if strings.TrimSpace(opts.Endpoint) == "" || strings.TrimSpace(opts.Service) == "" {
-		return nil, errors.New("inbound: Options.Endpoint and Options.Service are required")
+	if err := checkServices(opts.Services); err != nil {
+		return nil, err
 	}
 	if opts.ReturnTaskAfter < 0 && opts.ReturnTaskAfter != NeverReturnTask {
 		return nil, errors.New("inbound: Options.ReturnTaskAfter must be zero, positive, or NeverReturnTask")
@@ -93,9 +107,46 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
 	}
-	nexus, err := newNexusClient(opts.Client, opts.Endpoint, opts.Service)
+	c, err := buildConnector(&opts)
 	if err != nil {
 		return nil, fmt.Errorf("inbound: %w", err)
 	}
-	return newServer(&connector{opts: &opts, nexus: nexus})
+	return newServer(c)
+}
+
+// checkServices checks Options.Services.
+func checkServices(services []Service) error {
+	if len(services) == 0 {
+		return errors.New("inbound: Options.Services needs at least one service")
+	}
+	seen := map[string]bool{}
+	for i, s := range services {
+		if strings.TrimSpace(s.Name) == "" || strings.TrimSpace(s.Endpoint) == "" {
+			return fmt.Errorf("inbound: Options.Services[%d] needs a Name and an Endpoint", i)
+		}
+		// The service name is the prefix of conflicting tool names, so it
+		// must identify one route.
+		if seen[s.Name] {
+			return fmt.Errorf("inbound: Options.Services has service %q more than once", s.Name)
+		}
+		seen[s.Name] = true
+	}
+	return nil
+}
+
+// buildConnector returns a connector with one route for each service in
+// opts.Services. opts must have its defaults applied.
+func buildConnector(opts *Options) (*connector, error) {
+	c := &connector{opts: opts}
+	for _, s := range opts.Services {
+		nexus, err := newNexusClient(opts.Client, s.Endpoint, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		c.routes = append(c.routes, &route{service: s, nexus: nexus})
+	}
+	// Operations are read, described, and cancelled by ID, which does not
+	// depend on the service.
+	c.ops = c.routes[0].nexus
+	return c, nil
 }

@@ -22,16 +22,23 @@ func TestNewServerValidatesOptions(t *testing.T) {
 
 	valid := inbound.Options{
 		Client:   stubClient{},
-		Endpoint: "endpoint",
-		Service:  "tools",
+		Services: []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: "more", Endpoint: "endpoint"}},
 	}
 	for _, test := range []struct {
 		name, message string
 		change        func(*inbound.Options)
 	}{
 		{"client", "Options.Client is required", func(o *inbound.Options) { o.Client = nil }},
-		{"endpoint", "Options.Endpoint and Options.Service", func(o *inbound.Options) { o.Endpoint = " " }},
-		{"service", "Options.Endpoint and Options.Service", func(o *inbound.Options) { o.Service = "" }},
+		{"no services", "needs at least one service", func(o *inbound.Options) { o.Services = nil }},
+		{"endpoint", "Options.Services[1] needs a Name and an Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: "more", Endpoint: " "}}
+		}},
+		{"service", "Options.Services[0] needs a Name and an Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Endpoint: "endpoint"}}
+		}},
+		{"same service twice", `service "tools" more than once`, func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "a"}, {Name: "tools", Endpoint: "b"}}
+		}},
 		{"return task after", "ReturnTaskAfter", func(o *inbound.Options) { o.ReturnTaskAfter = -time.Second }},
 		{"connector name", "ConnectorName", func(o *inbound.Options) { o.ConnectorName = string(make([]byte, 65)) }},
 	} {

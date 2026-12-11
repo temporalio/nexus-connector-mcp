@@ -78,8 +78,7 @@ func main() {
 
 	server, err := inbound.NewServer(inbound.Options{
 		Client:   c,
-		Endpoint: "weather-endpoint",
-		Service:  "weather",
+		Services: []inbound.Service{{Name: "weather", Endpoint: "weather-endpoint"}},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -95,8 +94,8 @@ func main() {
 
 | MCP method | Nexus |
 | --- | --- |
-| `tools/list` | Runs the `list_tools` operation of the service. Fails if it takes more than 30 seconds. |
-| `tools/call` | Starts the operation with the tool name and waits for its result. |
+| `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
+| `tools/call` | Starts the operation of the tool on its service and waits for its result. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. |
 | `tasks/cancel` | Cancels the operation. |
 
@@ -110,12 +109,31 @@ HTTP, the client cancels by closing the request, so set `PropagateRequestCancell
 | Field | Purpose |
 | --- | --- |
 | `Client` | Temporal client. Required. Its data converter must match the Nexus handlers. |
-| `Endpoint` | Nexus endpoint name. Required. |
-| `Service` | Nexus service name. Required. |
+| `Services` | Nexus services and their endpoints. Requires at least one. See [Multiple services](#multiple-services). |
+| `PrefixToolNames` | Adds the `{service}_` prefix to all tool names. |
 | `ConnectorName` | MCP server name. Use the same name across replicas. |
 | `Logger` | Connector logs. Defaults to `slog.Default()`. |
 | `ReturnTaskAfter` | When to return an MCP task. See [Tasks](#tasks). |
 | `CallerIdentity` | Returns the verified caller identity. See [Authentication](#authentication). |
+
+### Multiple services
+
+One connector can serve more than one Nexus service. `tools/list` returns the tools of the services
+in the order of `Services`.
+
+```go
+Services: []inbound.Service{
+	{Name: "weather", Endpoint: "weather-endpoint"},
+	{Name: "billing", Endpoint: "billing-endpoint"},
+},
+```
+
+If two services list the same tool name, the connector names those tools `{service}_{tool}` and logs
+a warning. Set `PrefixToolNames` to add the prefix to all tool names. A tool name that still
+conflicts fails `tools/list`.
+
+With more than one service, or with `PrefixToolNames`, each tool call runs the `list_tools`
+operations to find the service of the tool.
 
 ### Tasks
 

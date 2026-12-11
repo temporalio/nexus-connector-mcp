@@ -23,8 +23,9 @@ import (
 )
 
 // fakeClient runs Nexus operations in memory.
-//   - list_tools returns the tool list of the service. With blockToolList,
-//     it runs until the read context ends.
+//   - list_tools returns the tool list of the service: its entry in
+//     toolLists, or toolList. With blockToolList, it runs until the read
+//     context ends.
 //   - "slow" runs until the read context ends.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
@@ -35,6 +36,7 @@ type fakeClient struct {
 
 	mu            sync.Mutex
 	toolList      string
+	toolLists     map[string]string
 	blockToolList bool
 	results       map[string]string
 	readError     error
@@ -66,7 +68,7 @@ func (c *fakeClient) NewNexusClient(options client.NexusClientOptions) (client.N
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nexusClients = append(c.nexusClients, options)
-	return &fakeNexusClient{parent: c}, nil
+	return &fakeNexusClient{parent: c, options: options}, nil
 }
 
 func (c *fakeClient) GetNexusOperationHandle(options client.GetNexusOperationHandleOptions) client.NexusOperationHandle {
@@ -92,7 +94,8 @@ func (c *fakeClient) startedOperations() []string {
 type fakeNexusClient struct {
 	client.NexusClient
 
-	parent *fakeClient
+	parent  *fakeClient
+	options client.NexusClientOptions
 }
 
 func (n *fakeNexusClient) ExecuteOperation(_ context.Context, operation, input any, options client.StartNexusOperationOptions) (client.NexusOperationHandle, error) {
@@ -105,7 +108,7 @@ func (n *fakeNexusClient) ExecuteOperation(_ context.Context, operation, input a
 		return nil, errors.New("start rejected")
 	}
 	name, _ := operation.(string)
-	h := &fakeHandle{parent: c, id: options.ID, operation: name}
+	h := &fakeHandle{parent: c, id: options.ID, operation: name, route: n.options}
 	c.operations[options.ID] = h
 	return h, nil
 }
@@ -116,7 +119,9 @@ type fakeHandle struct {
 	parent    *fakeClient
 	id        string
 	operation string
-	missing   bool
+	// route is the service and endpoint that started the operation.
+	route   client.NexusClientOptions
+	missing bool
 	// status overrides the status that Describe derives from the operation.
 	status enumspb.NexusOperationExecutionStatus
 }
@@ -127,6 +132,9 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 	c := h.parent
 	c.mu.Lock()
 	readError, toolList, blockToolList := c.readError, c.toolList, c.blockToolList
+	if list, ok := c.toolLists[h.route.Service]; ok {
+		toolList = list
+	}
 	result, known := c.results[h.operation]
 	c.mu.Unlock()
 	switch {
@@ -158,6 +166,7 @@ func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOpti
 	}
 	d := &client.NexusOperationExecutionDescription{}
 	d.ScheduledTime = time.Unix(100, 0)
+	d.Service, d.Endpoint = h.route.Service, h.route.Endpoint
 	d.Status = h.status
 	if d.Status == enumspb.NEXUS_OPERATION_EXECUTION_STATUS_UNSPECIFIED {
 		switch h.operation {
@@ -188,20 +197,25 @@ func (h *fakeHandle) Cancel(ctx context.Context, _ client.CancelNexusOperationOp
 	return nil
 }
 
+// svcA is the service of newConnector when Options.Services is empty.
+var svcA = Service{Name: "svc-a", Endpoint: "ep-a"}
+
 func newConnector(c *fakeClient, opts Options) *connector {
-	if opts.Service == "" {
-		opts.Endpoint, opts.Service = "ep-a", "svc-a"
+	if len(opts.Services) == 0 {
+		opts.Services = []Service{svcA}
 	}
-	opts.Logger = slog.New(slog.DiscardHandler)
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.DiscardHandler)
+	}
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
 	}
 	opts.Client = c
-	nexus, err := newNexusClient(c, opts.Endpoint, opts.Service)
+	connector, err := buildConnector(&opts)
 	if err != nil {
 		panic(err)
 	}
-	return &connector{opts: &opts, nexus: nexus}
+	return connector
 }
 
 const testPrefix = "mcp-inbound-stdio"
@@ -427,8 +441,7 @@ func TestServerOverMCPClient(t *testing.T) {
 	fake := newFakeClient()
 	server, err := NewServer(Options{
 		Client:        fake,
-		Endpoint:      "ep-a",
-		Service:       "svc-a",
+		Services:      []Service{svcA},
 		ConnectorName: "test-connector",
 		Logger:        slog.New(slog.DiscardHandler),
 	})

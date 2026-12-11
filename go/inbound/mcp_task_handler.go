@@ -66,7 +66,7 @@ func (c *connector) taskMethod(fn func(ctx context.Context, id string) (mcp.Resu
 // getTask maps the operation state to a tasks/get result. It reads the result
 // only after the operation closes, so it does not block.
 func (c *connector) getTask(ctx context.Context, id string) (*mcpwire.GetTaskResult, error) {
-	state, err := c.nexus.describe(ctx, id)
+	state, err := c.ops.describe(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func (c *connector) getTask(ctx context.Context, id string) (*mcpwire.GetTaskRes
 	case opRunning:
 		out.Task = mcpwire.NewTask(id, mcpwire.TaskWorking, created, updated)
 	case opClosed:
-		result, err := c.nexus.read(ctx, id, minResultWait)
+		result, err := c.ops.read(ctx, id, minResultWait)
 		if err != nil {
 			return nil, err
 		}
@@ -107,7 +107,7 @@ func (c *connector) getTask(ctx context.Context, id string) (*mcpwire.GetTaskRes
 
 // cancelTask cancels the operation of the task.
 func (c *connector) cancelTask(ctx context.Context, id string) (mcp.Result, error) {
-	if err := c.nexus.cancel(ctx, id, "cancelled by MCP client"); err != nil {
+	if err := c.ops.cancel(ctx, id, "cancelled by MCP client"); err != nil {
 		return nil, err
 	}
 	return &mcpwire.AckResult{ResultType: "complete"}, nil

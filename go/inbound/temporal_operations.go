@@ -46,8 +46,9 @@ type opState struct {
 	closed time.Time
 }
 
-// nexusClient runs standalone Nexus operations on one Nexus service. It does
-// not use MCP types.
+// nexusClient runs standalone Nexus operations on one Nexus service. It reads,
+// describes, and cancels operations of any service by ID. It does not use MCP
+// types.
 type nexusClient struct {
 	// client reads operations by ID.
 	client client.Client
