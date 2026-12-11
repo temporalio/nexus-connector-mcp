@@ -1,6 +1,6 @@
 {
   "name": "@temporalio/nexus-mcp",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Expose Temporal Nexus operations as MCP tools",
   "license": "MIT",
   "author": "Temporal Technologies Inc. <sdk@temporal.io>",

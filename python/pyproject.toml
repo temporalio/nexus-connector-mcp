@@ -1,6 +1,6 @@
 [project]
 name = "temporalio-nexus-mcp"
-version = "0.0.0"  # The release workflows read this version. Change it only in a release pull request.
+version = "0.1.0"  # The release workflows read this version. Change it only in a release pull request.
 description = "Expose Temporal Nexus operations as MCP tools and proxy upstream MCP servers through Temporal (temporalio.nexusmcp)"
 authors = [{ name = "Temporal Technologies Inc", email = "sdk@temporal.io" }]
 requires-python = ">=3.11"
