@@ -87,10 +87,14 @@ creates the tag on that commit. For Python and TypeScript, it then builds that c
 upload job waits for approval in the `pypi` or `npm` environment. A maintainer approves the job in
 the workflow run, and the job uploads the package. The tag exists before the approval.
 
+Python uploads the same build twice. The `testpypi` job uploads to TestPyPI and waits for approval
+in the `testpypi` environment. The `pypi` job starts only after the TestPyPI upload succeeds.
+
 ### 5. Check the release
 
 - Go: `GOPROXY=https://proxy.golang.org go list -m github.com/temporalio/nexus-connector-mcp/go@v0.1.0`
-- Python: <https://pypi.org/project/temporalio-nexus-mcp/>
+- Python: <https://test.pypi.org/project/temporalio-nexus-mcp/> and
+  <https://pypi.org/project/temporalio-nexus-mcp/>
 - TypeScript: `npm view @temporalio/nexus-mcp versions`
 
 ## If something fails
@@ -116,8 +120,9 @@ The Go proxy can fetch a tag as soon as it exists. A fetched version cannot chan
 
 ## Registry setup
 
-PyPI and npm authenticate uploads with trusted publishing. Each trusted publisher names this
-repository, the workflow file `release-publish.yml`, and the environment `pypi` or `npm`.
+TestPyPI, PyPI, and npm authenticate uploads with trusted publishing. Each trusted publisher names
+this repository, the workflow file `release-publish.yml`, and the environment `testpypi`, `pypi`,
+or `npm`.
 
-The `pypi` and `npm` environments are set in the repository settings, under **Environments**. Each
+The `testpypi`, `pypi`, and `npm` environments are set in the repository settings, under **Environments**. Each
 one accepts only runs from `main`, and needs a maintainer to approve each upload job.

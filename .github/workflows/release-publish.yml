@@ -3,8 +3,8 @@ name: Publish release
 # Runs the CI checks at the chosen branch or commit, then publishes the draft
 # release for the version in the code of one language there. Publishing creates
 # the tag on the commit that was checked. For Python and TypeScript, the
-# workflow then builds that commit and uploads the package. A Go release is the
-# tag. Based on release-publish.yml in temporalio/nexus-connector-inbound-http.
+# workflow then builds that commit and uploads the package. Python uploads to
+# TestPyPI first, then to PyPI. A Go release is the tag. Based on release-publish.yml in temporalio/nexus-connector-inbound-http.
 #
 # PyPI and npm trusted publishing (OIDC) authenticate the uploads. PyPI does
 # not accept a reusable workflow as a trusted publisher, so the upload jobs are
@@ -36,7 +36,7 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      # The pypi and npm environments accept only runs from main. A run from
+      # The testpypi, pypi, and npm environments accept only runs from main. A run from
       # another branch would create the tag and then fail at the upload, so it
       # fails here before any job changes the repository.
       - name: Check the workflow runs from main
@@ -108,14 +108,13 @@ jobs:
             -F draft=false -f make_latest=legacy -f target_commitish="$SHA" >/dev/null
           echo "Published $TAG at $SHA." >> "$GITHUB_STEP_SUMMARY"
 
-  pypi:
+  # Build the Python package once, so TestPyPI and PyPI get the same files.
+  pypi-build:
     needs: [resolve, publish]
     if: inputs.language == 'python'
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,9 +128,45 @@ jobs:
 
       - run: mise run build:python
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: python/dist/
+          if-no-files-found: error
+
+  # Upload to TestPyPI first. The PyPI job runs only if this upload succeeds.
+  testpypi:
+    needs: pypi-build
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
-          packages-dir: python/dist/
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
+
+  pypi:
+    needs: testpypi
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: dist/
 
   npm:
     needs: [resolve, publish]
