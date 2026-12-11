@@ -1,6 +1,7 @@
 package inbound_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -22,16 +23,39 @@ func TestNewServerValidatesOptions(t *testing.T) {
 
 	valid := inbound.Options{
 		Client:   stubClient{},
-		Endpoint: "endpoint",
-		Service:  "tools",
+		Services: []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: "more", Endpoint: "endpoint"}},
 	}
 	for _, test := range []struct {
 		name, message string
 		change        func(*inbound.Options)
 	}{
 		{"client", "Options.Client is required", func(o *inbound.Options) { o.Client = nil }},
-		{"endpoint", "Options.Endpoint and Options.Service", func(o *inbound.Options) { o.Endpoint = " " }},
-		{"service", "Options.Endpoint and Options.Service", func(o *inbound.Options) { o.Service = "" }},
+		{"no services", "needs at least one service", func(o *inbound.Options) { o.Services = nil }},
+		{"endpoint", "Options.Services[1] needs a Name and an Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: "more", Endpoint: " "}}
+		}},
+		{"service", "Options.Services[0] needs a Name and an Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Endpoint: "endpoint"}}
+		}},
+		{"spaces around name", "Options.Services[1] has spaces around its Name or Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: " tools", Endpoint: "endpoint"}}
+		}},
+		{"spaces around endpoint", "Options.Services[0] has spaces around its Name or Endpoint", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint "}}
+		}},
+		{"service name character", `Options.Services[1] has the name "billing/v1" with the character '/'`, func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: "billing/v1", Endpoint: "endpoint"}}
+		}},
+		{"service name character with prefix", `Options.Services[0] has the name "billing/v1" with the character '/'`, func(o *inbound.Options) {
+			o.PrefixToolNames = true
+			o.Services = []inbound.Service{{Name: "billing/v1", Endpoint: "endpoint"}}
+		}},
+		{"service name length", "Options.Services[1] has a name of 127 characters", func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "endpoint"}, {Name: strings.Repeat("s", 127), Endpoint: "endpoint"}}
+		}},
+		{"same service twice", `service "tools" more than once`, func(o *inbound.Options) {
+			o.Services = []inbound.Service{{Name: "tools", Endpoint: "a"}, {Name: "tools", Endpoint: "b"}}
+		}},
 		{"return task after", "ReturnTaskAfter", func(o *inbound.Options) { o.ReturnTaskAfter = -time.Second }},
 		{"connector name", "ConnectorName", func(o *inbound.Options) { o.ConnectorName = string(make([]byte, 65)) }},
 	} {
@@ -53,4 +77,12 @@ func TestNewServerValidatesOptions(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, server)
 	}
+
+	// With one service and no prefix, the service name never starts a tool
+	// name, so it can have any character.
+	opts := valid
+	opts.Services = []inbound.Service{{Name: "billing/v1", Endpoint: "endpoint"}}
+	server, err := inbound.NewServer(opts)
+	require.NoError(t, err)
+	require.NotNil(t, server)
 }

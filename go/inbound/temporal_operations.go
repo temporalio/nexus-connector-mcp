@@ -46,12 +46,10 @@ type opState struct {
 	closed time.Time
 }
 
-// nexusClient runs standalone Nexus operations on one Nexus service. It does
-// not use MCP types.
+// nexusClient starts standalone Nexus operations on one Nexus service and
+// endpoint. It does not use MCP types.
 type nexusClient struct {
-	// client reads operations by ID.
-	client client.Client
-	nexus  client.NexusClient
+	nexus client.NexusClient
 }
 
 func newNexusClient(c client.Client, endpoint, service string) (*nexusClient, error) {
@@ -59,17 +57,24 @@ func newNexusClient(c client.Client, endpoint, service string) (*nexusClient, er
 	if err != nil {
 		return nil, err
 	}
-	return &nexusClient{client: c, nexus: nc}, nil
+	return &nexusClient{nexus: nc}, nil
+}
+
+// operations reads, describes, and cancels standalone Nexus operations by ID.
+// An operation ID finds the operation without its service, so one value
+// serves all services. It does not use MCP types.
+type operations struct {
+	client client.Client
 }
 
 // handle returns the handle of the operation with the operation ID id.
-func (n *nexusClient) handle(id string) client.NexusOperationHandle {
-	return n.client.GetNexusOperationHandle(client.GetNexusOperationHandleOptions{OperationID: id})
+func (o operations) handle(id string) client.NexusOperationHandle {
+	return o.client.GetNexusOperationHandle(client.GetNexusOperationHandleOptions{OperationID: id})
 }
 
 // describe returns the state of the operation with the operation ID id.
-func (n *nexusClient) describe(ctx context.Context, id string) (opState, error) {
-	d, err := n.handle(id).Describe(ctx, client.DescribeNexusOperationOptions{})
+func (o operations) describe(ctx context.Context, id string) (opState, error) {
+	d, err := o.handle(id).Describe(ctx, client.DescribeNexusOperationOptions{})
 	if err != nil {
 		return opState{}, notFound(err)
 	}
@@ -92,13 +97,13 @@ func (n *nexusClient) describe(ctx context.Context, id string) (opState, error) 
 }
 
 // read reads the result of the operation with the operation ID id. See wait.
-func (n *nexusClient) read(ctx context.Context, id string, budget time.Duration) (outcome, error) {
-	return wait(ctx, n.handle(id), budget)
+func (o operations) read(ctx context.Context, id string, budget time.Duration) (outcome, error) {
+	return wait(ctx, o.handle(id), budget)
 }
 
 // cancel asks Nexus to cancel the operation with the operation ID id.
-func (n *nexusClient) cancel(ctx context.Context, id, reason string) error {
-	return notFound(cancelOperation(ctx, n.handle(id), reason))
+func (o operations) cancel(ctx context.Context, id, reason string) error {
+	return notFound(cancelOperation(ctx, o.handle(id), reason))
 }
 
 // notFound returns errOperationNotFound for a Temporal not-found error, and

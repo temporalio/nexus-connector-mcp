@@ -78,8 +78,7 @@ func main() {
 
 	server, err := inbound.NewServer(inbound.Options{
 		Client:   c,
-		Endpoint: "weather-endpoint",
-		Service:  "weather",
+		Services: []inbound.Service{{Name: "weather", Endpoint: "weather-endpoint"}},
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -95,8 +94,8 @@ func main() {
 
 | MCP method | Nexus |
 | --- | --- |
-| `tools/list` | Runs the `list_tools` operation of the service. Fails if it takes more than 30 seconds. |
-| `tools/call` | Starts the operation with the tool name and waits for its result. |
+| `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
+| `tools/call` | Starts the operation of the tool on its service and waits for its result. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. |
 | `tasks/cancel` | Cancels the operation. |
 
@@ -110,12 +109,50 @@ HTTP, the client cancels by closing the request, so set `PropagateRequestCancell
 | Field | Purpose |
 | --- | --- |
 | `Client` | Temporal client. Required. Its data converter must match the Nexus handlers. |
-| `Endpoint` | Nexus endpoint name. Required. |
-| `Service` | Nexus service name. Required. |
+| `Services` | Nexus services and their endpoints. Requires at least one. See [Multiple services](#multiple-services). |
+| `PrefixToolNames` | Adds the `{service}_` prefix to all tool names. |
 | `ConnectorName` | MCP server name. Use the same name across replicas. |
 | `Logger` | Connector logs. Defaults to `slog.Default()`. |
 | `ReturnTaskAfter` | When to return an MCP task. See [Tasks](#tasks). |
 | `CallerIdentity` | Returns the verified caller identity. See [Authentication](#authentication). |
+
+### Multiple services
+
+One connector can serve more than one Nexus service. `tools/list` returns the tools of the services
+in the order of `Services`.
+
+```go
+Services: []inbound.Service{
+	{Name: "weather", Endpoint: "weather-endpoint"},
+	{Name: "billing", Endpoint: "billing-endpoint"},
+},
+```
+
+If two services list the same tool name, the connector names those tools `{service}_{tool}` and logs
+a warning on `tools/list`. A tool name that still conflicts fails `tools/list`.
+
+A tool keeps its name only while no other service lists the same name. If a service adds that name
+later, the tool gets the prefix, and clients that use the old name get an unknown-tool error. Set
+`PrefixToolNames` when services can add tools. It adds the prefix to all tool names, so the names do
+not change.
+
+MCP tool names should have at most 128 characters from `A-Z`, `a-z`, `0-9`, `_`, `-`, and `.`. As
+in the MCP SDK, the connector logs a tool name that breaks these rules on `tools/list` and still
+serves the tool. With more than one service, or with `PrefixToolNames`, a service name can start
+tool names. `NewServer` then rejects service names with other characters or with more than 126
+characters. A service name is configuration, so it fails at startup. A tool name comes from a
+service at run time, so the connector serves it with a warning.
+
+The connector logs each warning about tool names at warn level once, and at debug level on later
+`tools/list` calls.
+
+With more than one service, or with `PrefixToolNames`, each tool call runs the `list_tools`
+operations of all services to find the service of the tool. As a result:
+
+- A tool call waits for the slowest `list_tools`. This also applies when `ReturnTaskAfter` is `0`.
+- If one service fails `list_tools`, tool calls to the other services also fail.
+- An unknown tool name returns a JSON-RPC `InvalidParams` error. With one service and no prefix, the
+  connector starts the operation, and an unknown tool returns a tool result with `isError` set.
 
 ### Tasks
 

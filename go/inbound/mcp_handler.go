@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -27,14 +31,36 @@ const (
 	// listToolsTimeout limits one list_tools call. list_tools is a sync
 	// operation.
 	listToolsTimeout = 30 * time.Second
+	// maxToolNameLength is the longest tool name that MCP recommends.
+	maxToolNameLength = 128
 )
 
-// connector answers MCP tools/list and tools/call. It runs the Nexus
-// operations through nexus.
+// connector answers MCP tools/list and tools/call. It has one route for each
+// configured Nexus service.
 type connector struct {
 	// opts is the NewServer copy of the options, with defaults applied.
-	opts  *Options
-	nexus *nexusClient
+	opts   *Options
+	routes []*route
+	// ops reads, describes, and cancels operations by ID.
+	ops operations
+	// warned holds the keys of the tool-list warnings that were logged at
+	// warn level. See warnOnce.
+	warned sync.Map
+}
+
+// route starts operations on one Nexus service.
+type route struct {
+	service Service
+	nexus   *nexusClient
+}
+
+// routedTool is a tool of the merged tool list and the route that serves it.
+type routedTool struct {
+	// tool has the name that the client sees.
+	tool  *mcp.Tool
+	route *route
+	// operation is the tool name that the service lists.
+	operation string
 }
 
 func newServer(c *connector) (*mcp.Server, error) {
@@ -79,34 +105,32 @@ func (c *connector) owner(ctx context.Context) string {
 	return ""
 }
 
-// operationID returns a new operation ID for operation. It adds the service,
-// endpoint, and operation to prefix.
-func (c *connector) operationID(ctx context.Context, prefix, operation string) string {
-	return newOperationID(strings.Join([]string{prefix, c.opts.Service, c.opts.Endpoint, operation}, "-"), c.owner(ctx))
+// operationID returns a new operation ID for operation on route r. It adds
+// the service, endpoint, and operation to prefix.
+func (c *connector) operationID(ctx context.Context, r *route, prefix, operation string) string {
+	return newOperationID(strings.Join([]string{prefix, r.service.Name, r.service.Endpoint, operation}, "-"), c.owner(ctx))
 }
 
-// listTools runs list_tools on the service and returns its tools.
+// listTools returns the merged tool list of all services.
 func (c *connector) listTools(ctx context.Context, prefix string) (*mcp.ListToolsResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, listToolsTimeout)
-	defer cancel()
-	operation := wire.ListToolsOperation
-	h, err := c.nexus.start(ctx, c.operationID(ctx, prefix, operation), operation, nil, listToolsTimeout)
+	list, err := c.routedTools(ctx, prefix)
 	if err != nil {
-		return nil, c.listToolsError(err)
+		return nil, err
 	}
-	out, err := wait(ctx, h, 0)
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = fmt.Errorf("did not complete in %s; check that the handler Worker runs", listToolsTimeout)
+	// Log warnings only here. tools/call also reads the list, and a warning
+	// on each call would flood the logs.
+	for _, name := range slices.Sorted(maps.Keys(list.conflicts)) {
+		services := list.conflicts[name]
+		c.warnOnce(ctx, fmt.Sprintf("conflict %q %q", name, services),
+			"more than one service lists the tool; the tool names get the service prefix", "tool", name, "services", services)
 	}
-	if err == nil {
-		err = out.failure
+	for _, t := range list.invalid {
+		c.warnOnce(ctx, fmt.Sprintf("invalid %q %q", t.route.service.Name, t.tool.Name),
+			"the tool name breaks the MCP tool name rules; the connector still serves the tool", "tool", t.tool.Name, "service", t.route.service.Name, "error", t.err)
 	}
-	if err != nil {
-		return nil, c.listToolsError(err)
-	}
-	tools, err := c.checkTools(out.value)
-	if err != nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	tools := make([]*mcp.Tool, 0, len(list.routed))
+	for _, t := range list.routed {
+		tools = append(tools, t.tool)
 	}
 	// TODO(long-nt-tran): cache the tool list. Refresh it on a timer and on
 	// an unknown tool name, and keep a failed read for a short time.
@@ -116,9 +140,173 @@ func (c *connector) listTools(ctx context.Context, prefix string) (*mcp.ListTool
 	return &mcp.ListToolsResult{Tools: tools, Cacheable: mcp.Cacheable{TTLMs: 0, CacheScope: "private"}}, nil
 }
 
-// listToolsError maps a failed list_tools call to a JSON-RPC error.
-func (c *connector) listToolsError(err error) *jsonrpc.Error {
-	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("list tools of service %q: %s", c.opts.Service, err)}
+// warnOnce logs msg at warn level the first time that the connector logs key,
+// and at debug level after that. Clients call tools/list often and cannot
+// cache the result, so the same warning at warn level on each call would
+// flood the logs.
+func (c *connector) warnOnce(ctx context.Context, key, msg string, args ...any) {
+	level := slog.LevelDebug
+	if _, logged := c.warned.LoadOrStore(key, struct{}{}); !logged {
+		level = slog.LevelWarn
+	}
+	c.opts.Logger.Log(ctx, level, msg, args...)
+}
+
+// routedTools runs list_tools on each service at the same time and merges the
+// results in the order of Options.Services.
+//
+// It fails if any service fails, so a service that is down for a short time
+// cannot change the names of the tools of the other services. The first
+// failure cancels the reads of the other list_tools calls. Their sync Nexus
+// operations still run until they end or reach listToolsTimeout.
+//
+// A tool keeps its name, unless Options.PrefixToolNames is set or more than
+// one service lists the name. Then the name is {service}_{tool}. Names that
+// are still not unique fail the list.
+//
+// A name that breaks the MCP tool name rules is still served, as the MCP SDK
+// does in Server.AddTool, and nexusmcp and the outbound connector accept such
+// names. NewServer checks the service names, so only the tool part, or the
+// length that the prefix adds, can break the rules.
+func (c *connector) routedTools(ctx context.Context, prefix string) (*toolList, error) {
+	listCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	lists := make([][]*mcp.Tool, len(c.routes))
+	errs := make([]error, len(c.routes))
+	var wg sync.WaitGroup
+	for i, r := range c.routes {
+		wg.Go(func() {
+			if lists[i], errs[i] = c.listRoute(listCtx, r, prefix); errs[i] != nil {
+				// Only the first cause is kept, so a call that this cancel
+				// stops does not replace the error.
+				cancel(errs[i])
+			}
+		})
+	}
+	wg.Wait()
+	// While ctx is live, a cause of listCtx comes only from a failed
+	// list_tools call. When ctx ended, each call has its own error, so return
+	// the first in service order. The causes are not compared, because the
+	// cause of ctx can be an error value that Go cannot compare.
+	if ctx.Err() == nil {
+		if cause := context.Cause(listCtx); cause != nil {
+			return nil, cause
+		}
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	services := map[string][]string{}
+	for i, r := range c.routes {
+		for _, tool := range lists[i] {
+			services[tool.Name] = append(services[tool.Name], r.service.Name)
+		}
+	}
+	list := &toolList{}
+	exposed := map[string]routedTool{}
+	for i, r := range c.routes {
+		for _, tool := range lists[i] {
+			name := tool.Name
+			if c.opts.PrefixToolNames || len(services[name]) > 1 {
+				name = r.service.Name + "_" + tool.Name
+			}
+			if other, ok := exposed[name]; ok {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("tool %q of service %q and tool %q of service %q both get the name %q",
+					other.operation, other.route.service.Name, tool.Name, r.service.Name, name)}
+			}
+			renamed := *tool
+			renamed.Name = name
+			t := routedTool{tool: &renamed, route: r, operation: tool.Name}
+			exposed[name] = t
+			list.routed = append(list.routed, t)
+			if err := checkToolName(name); err != nil {
+				list.invalid = append(list.invalid, invalidTool{routedTool: t, err: err})
+			}
+		}
+	}
+	if !c.opts.PrefixToolNames {
+		list.conflicts = map[string][]string{}
+		for name, names := range services {
+			if len(names) > 1 {
+				list.conflicts[name] = names
+			}
+		}
+	}
+	return list, nil
+}
+
+// toolList is the merged tool list of all services.
+type toolList struct {
+	routed []routedTool
+	// conflicts maps each name that more than one service lists to those
+	// services. It is empty when Options.PrefixToolNames is set.
+	conflicts map[string][]string
+	// invalid are the tools whose names break the MCP tool name rules.
+	invalid []invalidTool
+}
+
+// invalidTool is a served tool whose name breaks the MCP tool name rules.
+type invalidTool struct {
+	routedTool
+	err error
+}
+
+// checkToolName checks a tool name against the MCP rules. MCP tool names
+// should have 1 to 128 characters from A-Z, a-z, 0-9, "_", "-", and ".".
+func checkToolName(name string) error {
+	if len(name) > maxToolNameLength {
+		return fmt.Errorf("the name has more than %d characters", maxToolNameLength)
+	}
+	if r, ok := invalidToolNameRune(name); ok {
+		return fmt.Errorf("the name has the character %q, which MCP tool names do not allow", r)
+	}
+	return nil
+}
+
+// invalidToolNameRune returns the first character of s that MCP tool names
+// do not allow.
+func invalidToolNameRune(s string) (rune, bool) {
+	for _, r := range s {
+		valid := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_' || r == '-' || r == '.'
+		if !valid {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+// listRoute runs list_tools on the service of r and returns its tools.
+func (c *connector) listRoute(ctx context.Context, r *route, prefix string) ([]*mcp.Tool, error) {
+	ctx, cancel := context.WithTimeout(ctx, listToolsTimeout)
+	defer cancel()
+	operation := wire.ListToolsOperation
+	h, err := r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, nil, listToolsTimeout)
+	if err != nil {
+		return nil, listToolsError(r, err)
+	}
+	out, err := wait(ctx, h, 0)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("did not complete in %s; check that the handler Worker runs", listToolsTimeout)
+	}
+	if err == nil {
+		err = out.failure
+	}
+	if err != nil {
+		return nil, listToolsError(r, err)
+	}
+	tools, err := checkTools(r.service.Name, out.value)
+	if err != nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	}
+	return tools, nil
+}
+
+// listToolsError maps a failed list_tools call on r to a JSON-RPC error.
+func listToolsError(r *route, err error) *jsonrpc.Error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("list tools of service %q: %s", r.service.Name, err)}
 }
 
 // checkTools decodes the result of the list_tools operation and checks the
@@ -136,10 +324,10 @@ func (c *connector) listToolsError(err error) *jsonrpc.Error {
 // fails, when:
 //   - the result is not one JSON object. An example is data after the object.
 //   - a field has the wrong JSON type. An example is "name": 5.
-//   - a tool is null or has an empty name.
+//   - a tool is null or has a name that cannot be a tool name, such as an
+//     empty name or a reserved operation name.
 //   - two tools have the same name.
-func (c *connector) checkTools(raw []byte) ([]*mcp.Tool, error) {
-	svc := c.opts.Service
+func checkTools(svc string, raw []byte) ([]*mcp.Tool, error) {
 	var result mcp.ListToolsResult
 	if err := mcpwire.Decode(raw, &result); err != nil {
 		return nil, fmt.Errorf("decode list_tools result of service %q: %w", svc, err)
@@ -149,8 +337,11 @@ func (c *connector) checkTools(raw []byte) ([]*mcp.Tool, error) {
 	tools := []*mcp.Tool{}
 	seen := map[string]bool{}
 	for _, tool := range result.Tools {
-		if tool == nil || tool.Name == "" {
+		if tool == nil || strings.TrimSpace(tool.Name) == "" {
 			return nil, fmt.Errorf("service %q returned a tool without a name", svc)
+		}
+		if !wire.IsToolName(tool.Name) {
+			return nil, fmt.Errorf("service %q returned the reserved tool name %q", svc, tool.Name)
 		}
 		if seen[tool.Name] {
 			return nil, fmt.Errorf("service %q returned tool %q more than once", svc, tool.Name)
@@ -172,15 +363,11 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object, not null"}
 		}
 	}
-	// The tool name is the operation name. An operation that the service
-	// does not have fails, and the failure becomes a tool error.
-	// TODO(long-nt-tran): check the name against a cached tool list, so
-	// tools/call can start only the operations that list_tools returns.
-	name := req.Params.Name
-	if name == "" || name == wire.ListToolsOperation {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
+	r, operation, err := c.resolveTool(ctx, prefix, req.Params.Name)
+	if err != nil {
+		return nil, err
 	}
-	h, err := c.nexus.start(ctx, c.operationID(ctx, prefix, name), name, args, 0)
+	h, err := r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, args, 0)
 	if err != nil {
 		return mcpwire.Error(err.Error()), nil
 	}
@@ -211,6 +398,45 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 		return mcpwire.NewCreateTaskResult(h.GetID()), nil
 	}
 	return toCallToolResult(out), nil
+}
+
+// unknownTool answers tools/call for a tool that no service lists.
+func unknownTool(name string) *jsonrpc.Error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
+}
+
+// resolveTool returns the route and the operation of the tool that the client
+// calls name.
+//
+// With one service and no prefix, the tool name is the operation name, and no
+// list is read. A reserved operation name is an unknown tool. An operation
+// that the service does not have fails, and the failure becomes a tool error.
+// Otherwise the connector reads the merged tool list to find the service. A
+// name that the list does not have is an unknown tool. The list has no
+// reserved operations, so a name with the prefix that looks like a reserved
+// operation, such as "list_tools" for the tool "tools" of the service "list",
+// is a tool.
+//
+// TODO(long-nt-tran): resolve names from the cached tool list, so each
+// tools/call does not run list_tools on every service, and a single service
+// also rejects unknown tools.
+func (c *connector) resolveTool(ctx context.Context, prefix, name string) (*route, string, error) {
+	if len(c.routes) == 1 && !c.opts.PrefixToolNames {
+		if !wire.IsToolName(name) {
+			return nil, "", unknownTool(name)
+		}
+		return c.routes[0], name, nil
+	}
+	list, err := c.routedTools(ctx, prefix)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, t := range list.routed {
+		if t.tool.Name == name {
+			return t.route, t.operation, nil
+		}
+	}
+	return nil, "", unknownTool(name)
 }
 
 // toCallToolResult maps a closed operation to an MCP tool result. A failed
