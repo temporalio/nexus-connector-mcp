@@ -148,8 +148,7 @@ func TestTaskMethodsOverMCPClient(t *testing.T) {
 	var logs strings.Builder
 	server, err := NewServer(Options{
 		Client:   fake,
-		Endpoint: "ep-a",
-		Service:  "svc-a",
+		Services: []Service{svcA},
 		Logger:   slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		CallerIdentity: func(ctx context.Context) (string, bool) {
 			return identity, true

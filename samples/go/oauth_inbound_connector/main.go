@@ -39,7 +39,10 @@ func main() {
 	}
 	defer c.Close()
 
-	server, err := inbound.NewServer(inbound.Options{Client: c, Endpoint: *endpoint, Service: *service})
+	server, err := inbound.NewServer(inbound.Options{
+		Client:   c,
+		Services: []inbound.Service{{Name: *service, Endpoint: *endpoint}},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}

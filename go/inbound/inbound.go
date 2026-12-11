@@ -1,8 +1,8 @@
 // Package inbound serves Nexus operations as MCP tools.
 //
 // [NewServer] returns a standard [mcp.Server]. The user supplies the Temporal
-// client, the Nexus endpoint and service, authentication middleware, and the
-// server lifecycle. The user serves the returned server over Streamable HTTP
+// client, the Nexus services and their endpoints, authentication middleware,
+// and the server lifecycle. The user serves the returned server over Streamable HTTP
 // or stdio with the MCP SDK transports.
 //
 // Each tool call starts a standalone Nexus operation in the connector
@@ -27,6 +27,16 @@ import (
 // a task.
 const NeverReturnTask time.Duration = -1
 
+// Service is one route from the connector to a Nexus service.
+type Service struct {
+	// Name is the Nexus service name. Required.
+	Name string
+
+	// Endpoint is the Nexus endpoint name used to reach the service.
+	// Required.
+	Endpoint string
+}
+
 // Options configures [NewServer].
 type Options struct {
 	// Client is the Temporal client. The connector starts the Nexus
@@ -34,13 +44,22 @@ type Options struct {
 	// must match the payload encoding of the Nexus handlers.
 	Client client.Client
 
-	// Endpoint is the Nexus endpoint name used to reach Service. Required.
-	Endpoint string
+	// Services lists the Nexus services whose tools the connector serves.
+	// At least one is required, and each name can appear once. tools/list
+	// merges the tools of all services. tools/call starts the operation of
+	// the service that lists the tool. With more than one service, or with
+	// PrefixToolNames, a service name can start tool names, so NewServer
+	// rejects a name with characters that MCP tool names cannot have (A-Z,
+	// a-z, 0-9, "_", "-", and "." are valid) or with more than 126
+	// characters. A tool name that breaks the MCP tool name rules is served,
+	// and tools/list logs a warning.
+	Services []Service
 
-	// Service is the Nexus service name. tools/list returns the tools of
-	// this service, and tools/call starts the operation with the tool name.
-	// Required.
-	Service string
+	// PrefixToolNames exposes every tool as {service}_{tool}. When false, a
+	// tool keeps its name, unless more than one service lists that name.
+	// Each of those tools then gets the prefix, and the connector logs a
+	// warning. Set it to keep tool names stable when services are added.
+	PrefixToolNames bool
 
 	// ConnectorName is an optional logical deployment name. Use the same
 	// name across replicas.
@@ -74,8 +93,8 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	if opts.Client == nil {
 		return nil, errors.New("inbound: Options.Client is required")
 	}
-	if strings.TrimSpace(opts.Endpoint) == "" || strings.TrimSpace(opts.Service) == "" {
-		return nil, errors.New("inbound: Options.Endpoint and Options.Service are required")
+	if err := checkServices(opts.Services, opts.PrefixToolNames || len(opts.Services) > 1); err != nil {
+		return nil, err
 	}
 	if opts.ReturnTaskAfter < 0 && opts.ReturnTaskAfter != NeverReturnTask {
 		return nil, errors.New("inbound: Options.ReturnTaskAfter must be zero, positive, or NeverReturnTask")
@@ -93,9 +112,59 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
 	}
-	nexus, err := newNexusClient(opts.Client, opts.Endpoint, opts.Service)
+	c, err := buildConnector(&opts)
 	if err != nil {
 		return nil, fmt.Errorf("inbound: %w", err)
 	}
-	return newServer(&connector{opts: &opts, nexus: nexus})
+	return newServer(c)
+}
+
+// checkServices checks Options.Services. With prefix, a service name can
+// start tool names, so it can have only characters of MCP tool names, and it
+// must leave room for a tool name. prefix is true with PrefixToolNames or
+// with more than one service, where a name conflict adds the prefix.
+func checkServices(services []Service, prefix bool) error {
+	if len(services) == 0 {
+		return errors.New("inbound: Options.Services needs at least one service")
+	}
+	seen := map[string]bool{}
+	for i, s := range services {
+		if strings.TrimSpace(s.Name) == "" || strings.TrimSpace(s.Endpoint) == "" {
+			return fmt.Errorf("inbound: Options.Services[%d] needs a Name and an Endpoint", i)
+		}
+		// The name becomes part of tool names, and " a" and "a" must not be
+		// two services.
+		if s.Name != strings.TrimSpace(s.Name) || s.Endpoint != strings.TrimSpace(s.Endpoint) {
+			return fmt.Errorf("inbound: Options.Services[%d] has spaces around its Name or Endpoint", i)
+		}
+		if r, ok := invalidToolNameRune(s.Name); prefix && ok {
+			return fmt.Errorf("inbound: Options.Services[%d] has the name %q with the character %q, which tool names cannot have; the name can start tool names", i, s.Name, r)
+		}
+		// The prefix is the name and "_". A tool name needs at least one more
+		// character.
+		if prefix && len(s.Name)+2 > maxToolNameLength {
+			return fmt.Errorf("inbound: Options.Services[%d] has a name of %d characters; the name can start tool names, so it can have at most %d", i, len(s.Name), maxToolNameLength-2)
+		}
+		// The service name is the prefix of conflicting tool names, so it
+		// must identify one route.
+		if seen[s.Name] {
+			return fmt.Errorf("inbound: Options.Services has service %q more than once", s.Name)
+		}
+		seen[s.Name] = true
+	}
+	return nil
+}
+
+// buildConnector returns a connector with one route for each service in
+// opts.Services. opts must have its defaults applied.
+func buildConnector(opts *Options) (*connector, error) {
+	c := &connector{opts: opts, ops: operations{client: opts.Client}}
+	for _, s := range opts.Services {
+		nexus, err := newNexusClient(opts.Client, s.Endpoint, s.Name)
+		if err != nil {
+			return nil, err
+		}
+		c.routes = append(c.routes, &route{service: s, nexus: nexus})
+	}
+	return c, nil
 }
