@@ -82,7 +82,7 @@ run` uses `main` unless you pass `--ref`:
 gh workflow run release-publish.yml -f language=python -f ref=main
 ```
 
-The workflow resolves `ref` to one commit and runs CI on it. It then publishes the draft, which
+The workflow resolves `ref` to one commit and runs CI and the e2e tests on it. It then publishes the draft, which
 creates the tag on that commit. For Python and TypeScript, it then builds that commit, and the
 upload job waits for approval in the `pypi` or `npm` environment. A maintainer approves the job in
 the workflow run, and the job uploads the package. The tag exists before the approval.
@@ -102,7 +102,7 @@ in the `testpypi` environment. The `pypi` job starts only after the TestPyPI upl
 | Problem | Action |
 | --- | --- |
 | **Prepare release** fails because a draft exists | Delete the draft, or publish it with step 4. |
-| CI fails in **Publish release** | Merge a fix to `ref`, then run **Publish release** again. If the fix changes the version, delete the draft and start from step 1. |
+| CI or the e2e tests fail in **Publish release** | Merge a fix to `ref`, then run **Publish release** again. If the fix changes the version, delete the draft and start from step 1. |
 | The upload fails after the tag exists | Re-run the failed job. |
 | `ref` is not on `main` or a `release/*` branch | Merge the change to `main` or a `release/*` branch, then run the workflow again with that branch. |
 | **Publish release** fails because it does not run from `main` | Run it again from `main`. `ref` chooses the commit. |
