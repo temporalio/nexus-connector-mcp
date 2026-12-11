@@ -1,10 +1,10 @@
 name: Publish release
 
-# Runs the CI checks at the chosen branch or commit, then publishes the draft
-# release for the version in the code of one language there. Publishing creates
-# the tag on the commit that was checked. For Python and TypeScript, the
-# workflow then builds that commit and uploads the package. Python uploads to
-# TestPyPI first, then to PyPI. A Go release is the tag. Based on release-publish.yml in temporalio/nexus-connector-inbound-http.
+# Runs the CI checks and the e2e tests at the chosen branch or commit, then
+# publishes the draft release for the version in the code of one language
+# there. Publishing creates the tag on the commit that was checked. For Python
+# and TypeScript, the workflow then builds that commit and uploads the package.
+# Python uploads to TestPyPI first, then to PyPI. A Go release is the tag. Based on release-publish.yml in temporalio/nexus-connector-inbound-http.
 #
 # PyPI and npm trusted publishing (OIDC) authenticate the uploads. PyPI does
 # not accept a reusable workflow as a trusted publisher, so the upload jobs are
@@ -82,8 +82,16 @@ jobs:
     with:
       ref: ${{ needs.resolve.outputs.sha }}
 
+  # The e2e tests run every language against each other, so a release of one
+  # language also checks that it works with the others.
+  e2e:
+    needs: resolve
+    uses: ./.github/workflows/e2e.yaml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
   publish:
-    needs: [resolve, ci]
+    needs: [resolve, ci, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: write

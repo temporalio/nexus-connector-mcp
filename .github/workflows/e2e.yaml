@@ -6,14 +6,25 @@ on:
   push:
     branches:
       - main
+  # "Publish release" runs these tests on the commit that it releases.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out instead of the triggering one
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-# A new push to a PR branch cancels the previous run for that branch.
+# A new push to a PR branch cancels the previous run for that branch. In a
+# called workflow, github.workflow and github.event_name come from the caller,
+# so a run from "Publish release" (workflow_dispatch) gets its own group and is
+# never cancelled. Otherwise it would share a group with the CI checks that
+# the same release runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-e2e-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   e2e:
@@ -26,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       # The e2e tests run every language against each other.
       - uses: ./.github/actions/setup
