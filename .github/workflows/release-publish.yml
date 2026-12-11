@@ -36,6 +36,18 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
+      # The pypi and npm environments accept only runs from main. A run from
+      # another branch would create the tag and then fail at the upload, so it
+      # fails here before any job changes the repository.
+      - name: Check the workflow runs from main
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [ "$WORKFLOW_REF" != refs/heads/main ]; then
+            echo "::error::Run this workflow from main, not $WORKFLOW_REF. Use ref to choose the commit (see RELEASE.md)."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -75,16 +75,17 @@ in the GitHub UI to keep the changes of this package. Do not publish the draft.
 
 ### 4. Publish the release
 
-Run the **Publish release** workflow with the same language and `ref`:
+Run the **Publish release** workflow from `main` with the same language and `ref`. `gh workflow
+run` uses `main` unless you pass `--ref`:
 
 ```sh
 gh workflow run release-publish.yml -f language=python -f ref=main
 ```
 
 The workflow resolves `ref` to one commit and runs CI on it. It then publishes the draft, which
-creates the tag on that commit. For Python and TypeScript, it then builds that commit and uploads
-the package. If the `pypi` or `npm` environment requires approval, approve the deployment in the
-workflow run.
+creates the tag on that commit. For Python and TypeScript, it then builds that commit, and the
+upload job waits for approval in the `pypi` or `npm` environment. A maintainer approves the job in
+the workflow run, and the job uploads the package. The tag exists before the approval.
 
 ### 5. Check the release
 
@@ -100,6 +101,8 @@ workflow run.
 | CI fails in **Publish release** | Merge a fix to `ref`, then run **Publish release** again. If the fix changes the version, delete the draft and start from step 1. |
 | The upload fails after the tag exists | Re-run the failed job. |
 | `ref` is not on `main` or a `release/*` branch | Merge the change to `main` or a `release/*` branch, then run the workflow again with that branch. |
+| **Publish release** fails because it does not run from `main` | Run it again from `main`. `ref` chooses the commit. |
+| Nobody approves the upload job, or a maintainer rejects it | The tag and the release exist without a package. Re-run the job and approve it. |
 | `ref` moved after step 2 | **Publish release** tags the commit it resolved and checked. That commit must still have the same version. |
 | **Release tag guard** fails | Delete the tag and the release, then follow the steps above. |
 
@@ -115,3 +118,6 @@ The Go proxy can fetch a tag as soon as it exists. A fetched version cannot chan
 
 PyPI and npm authenticate uploads with trusted publishing. Each trusted publisher names this
 repository, the workflow file `release-publish.yml`, and the environment `pypi` or `npm`.
+
+The `pypi` and `npm` environments are set in the repository settings, under **Environments**. Each
+one accepts only runs from `main`, and needs a maintainer to approve each upload job.
