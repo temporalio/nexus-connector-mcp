@@ -75,6 +75,7 @@ Subprocess fixtures:
 | `handler_kinds_test.go` | `TestHandlerKinds` | `go-mcp` × each handler | Each operation kind: sync, Workflow run and start, Activity, Update, sync Temporal operation, renamed operation. |
 | | `TestCustomAsyncHandler` | MCP tasks client × each handler | A custom async handler returns a working task. |
 | `inbound_modes_test.go` | `TestToolCall…`, `TestReturnTask…`, `TestTaskCancel…`, `TestClientCancel…`, `TestUnknownTool…` | MCP tasks client × Go handler. `TestUnknownToolFromMCPClient`: `go-mcp` × each handler. | Tasks, the wait budget, cancellation, unknown tools. |
+| `elicitation_test.go` | `TestElicitation…`, `TestTaskUpdateWith…` | MCP tasks client × the `elicit` service of the Go handler | A task asks for input, `tasks/update` answers, and the tool returns the answer. Invalid responses and Workflows without an Elicitor fail. |
 | `cross_language_test.go` | `TestCrossLanguage` | Each caller × each handler | Sync, Workflow run, failure. |
 | | `TestDuplicateToolNames` | `python`, `typescript` × `tool-lists` | A duplicate tool name fails the caller with a non-retryable error. |
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
@@ -98,6 +99,9 @@ Each Worker has a task queue and the Nexus endpoint `e2e-<task queue>`.
 
 The contract echo operations return `{message, kind}`. `kind` is the Temporal primitive that ran:
 `sync`, `workflow`, `activity`, or `update`.
+
+The Go handler also serves the `elicit` service. Its `ask` tool asks the MCP client for an answer
+with `nexusmcp.Elicitor`. The other handlers do not have it.
 
 The shared upstream lists `echo`, `tool_error`, `broken`, `unauthorized`, and `unavailable`:
 

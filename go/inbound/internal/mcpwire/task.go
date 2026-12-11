@@ -13,10 +13,11 @@ const (
 	TasksExtension = "io.modelcontextprotocol/tasks"
 
 	// Task statuses of SEP-2663.
-	TaskWorking   = "working"
-	TaskCompleted = "completed"
-	TaskFailed    = "failed"
-	TaskCancelled = "cancelled"
+	TaskWorking       = "working"
+	TaskInputRequired = "input_required"
+	TaskCompleted     = "completed"
+	TaskFailed        = "failed"
+	TaskCancelled     = "cancelled"
 
 	// pollInterval is the poll interval that the connector suggests to
 	// clients.
@@ -24,14 +25,15 @@ const (
 )
 
 // TODO(long-nt-tran): replace Task, CreateTaskResult, GetTaskResult,
-// AckResult, and TaskIDParams with the MCP Go SDK types when the SDK supports
-// the tasks extension. SDK v1.8.0 has no task types, so these types follow
+// AckResult, TaskIDParams, and UpdateTaskParams with the MCP Go SDK types
+// when the SDK supports the tasks extension. SDK v1.8.0 has no task types, so these types follow
 // SEP-2663.
 
 // Task is the Task shape of SEP-2663.
 type Task struct {
 	TaskID string `json:"taskId"`
-	// Status is TaskWorking, TaskCompleted, TaskFailed, or TaskCancelled.
+	// Status is TaskWorking, TaskInputRequired, TaskCompleted, TaskFailed,
+	// or TaskCancelled.
 	Status         string `json:"status"`
 	CreatedAt      string `json:"createdAt"`
 	LastUpdatedAt  string `json:"lastUpdatedAt"`
@@ -68,28 +70,40 @@ func NewCreateTaskResult(id string) *CreateTaskResult {
 }
 
 // GetTaskResult answers tasks/get. Result is set when the task completed.
-// Error is set when the task failed.
+// Error is set when the task failed. InputRequests is set when the task is
+// input_required. It maps a request key to a server-to-client request, such
+// as elicitation/create.
 type GetTaskResult struct {
 	mcp.ResultBase
 
 	ResultType string `json:"resultType"`
 	Task
-	Result *mcp.CallToolResult `json:"result,omitempty"`
-	Error  *jsonrpc.Error      `json:"error,omitempty"`
+	Result        *mcp.CallToolResult        `json:"result,omitempty"`
+	Error         *jsonrpc.Error             `json:"error,omitempty"`
+	InputRequests map[string]json.RawMessage `json:"inputRequests,omitempty"`
 }
 
-// AckResult answers tasks/cancel.
+// AckResult answers tasks/cancel and tasks/update.
 type AckResult struct {
 	mcp.ResultBase
 
 	ResultType string `json:"resultType"`
 }
 
-// TaskIDParams are the params of the tasks/* methods.
+// TaskIDParams are the params of tasks/get and tasks/cancel.
 type TaskIDParams struct {
 	mcp.ParamsBase
 
 	TaskID string `json:"taskId"`
+}
+
+// UpdateTaskParams are the params of tasks/update. InputResponses maps a key
+// of inputRequests to the client response.
+type UpdateTaskParams struct {
+	mcp.ParamsBase
+
+	TaskID         string                     `json:"taskId"`
+	InputResponses map[string]json.RawMessage `json:"inputResponses"`
 }
 
 // ClientSupportsTasks reports whether the request declares the tasks

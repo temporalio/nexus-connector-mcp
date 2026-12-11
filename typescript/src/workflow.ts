@@ -23,7 +23,7 @@ import {
   type NexusServiceClient,
   type StartNexusOperationOptions,
 } from '@temporalio/workflow';
-import { LIST_TOOLS_OPERATION, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
+import { LIST_TOOLS_OPERATION, RESERVED_OPERATIONS, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
 
 // The outbound proxy uses the same default for its Activity timeout.
 const DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = '1 minute';
@@ -157,7 +157,8 @@ export class NexusMCPClient {
    * @param options The options for this operation. They override the client
    *   options key by key.
    * @throws TypeError if `options` has an unknown key.
-   * @throws McpError with code `InvalidParams` if the name is empty or `list_tools`.
+   * @throws McpError with code `InvalidParams` if the name is empty or reserved: `list_tools`,
+   *   `get_input_requests`, or `provide_input`.
    * @throws The cancellation error if the operation or the Workflow is cancelled.
    */
   async callTool(
@@ -167,7 +168,7 @@ export class NexusMCPClient {
   ): Promise<CallToolResult> {
     // TODO(long-nt-tran): cache the list_tools result and check the name against
     // it, so callTool can start only the operations that list_tools returns.
-    if (!name || name === LIST_TOOLS_OPERATION) {
+    if (!name || RESERVED_OPERATIONS.includes(name)) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown tool "${name}"`);
     }
     const operationOptions = this.mergeOptions(options);

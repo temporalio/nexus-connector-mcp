@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"time"
 
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
 )
 
 const (
@@ -44,6 +47,12 @@ type opState struct {
 	scheduled time.Time
 	// closed is zero while the operation runs.
 	closed time.Time
+	// run is the Workflow run that backs the operation, or nil. Only an
+	// operation backed by a Workflow run can ask the client for input.
+	run *wire.WorkflowRun
+	// service and endpoint are the Nexus service and endpoint of the
+	// operation.
+	service, endpoint string
 }
 
 // nexusClient starts standalone Nexus operations on one Nexus service and
@@ -78,7 +87,13 @@ func (o operations) describe(ctx context.Context, id string) (opState, error) {
 	if err != nil {
 		return opState{}, notFound(err)
 	}
-	state := opState{scheduled: d.ScheduledTime, closed: d.CloseTime}
+	state := opState{
+		scheduled: d.ScheduledTime,
+		closed:    d.CloseTime,
+		run:       backingRun(d.RawInfo.GetLinks()),
+		service:   d.Service,
+		endpoint:  d.Endpoint,
+	}
 	switch d.Status {
 	case enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING:
 		state.status = opRunning
@@ -94,6 +109,17 @@ func (o operations) describe(ctx context.Context, id string) (opState, error) {
 		return opState{}, fmt.Errorf("unknown operation status %s", d.Status)
 	}
 	return state, nil
+}
+
+// backingRun returns the Workflow run of the first Workflow event link, or
+// nil. The handler SDK links a Workflow-backed operation to the Workflow run.
+func backingRun(links []*commonpb.Link) *wire.WorkflowRun {
+	for _, link := range links {
+		if event := link.GetWorkflowEvent(); event != nil {
+			return &wire.WorkflowRun{WorkflowID: event.GetWorkflowId(), RunID: event.GetRunId()}
+		}
+	}
+	return nil
 }
 
 // read reads the result of the operation with the operation ID id. See wait.
