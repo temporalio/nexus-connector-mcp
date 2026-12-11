@@ -1,0 +1,85 @@
+name: Prepare release
+
+# Creates a draft GitHub release for the version in the code of one language at
+# the chosen branch or commit. The tag is <language>/v<version>. The draft
+# creates no tag; the tag appears only when "Publish release" publishes it.
+# Based on release-prepare.yml in temporalio/nexus-connector-inbound-http.
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: Package to release
+        type: choice
+        options: [go, python, typescript]
+      ref:
+        description: Branch or commit SHA to release
+        type: string
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check release branch
+        run: |
+          if ! .github/scripts/check-release-branch.sh; then
+            echo "::error::The ref must be on main or a release/* branch (see RELEASE.md)."
+            exit 1
+          fi
+
+      - uses: ./.github/actions/setup
+        with:
+          language: ${{ inputs.language }}
+
+      - name: Resolve commit and version
+        id: release
+        env:
+          LANGUAGE: ${{ inputs.language }}
+        run: |
+          version=$(.github/scripts/version.sh "$LANGUAGE")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LANGUAGE: ${{ inputs.language }}
+          VERSION: ${{ steps.release.outputs.version }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          tag="$LANGUAGE/v$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists. Bump the $LANGUAGE version first."
+            exit 1
+          fi
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$tag\") | .id")
+          if [ -n "$existing" ]; then
+            echo "::error::A release or draft for $tag already exists. Publish or delete it first."
+            exit 1
+          fi
+          # A SemVer pre-release has a hyphen. A PEP 440 pre-release ends in
+          # aN, bN, rcN, or .devN.
+          prerelease=()
+          if [[ $VERSION == *-* || $VERSION =~ (a|b|rc|dev)[0-9]+$ ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$tag" --draft --title "$tag" --generate-notes \
+            --target "$SHA" "${prerelease[@]}"
+          echo "Created draft release $tag at $SHA." >> "$GITHUB_STEP_SUMMARY"

@@ -72,6 +72,10 @@ To run one test:
 - A code owner in [`.github/CODEOWNERS`](.github/CODEOWNERS) reviews the pull request. CI must pass
   before merge.
 
+## Releases
+
+See [RELEASE.md](RELEASE.md).
+
 ## Contributor License Agreement
 
 All contributors must complete the Temporal Contributor License Agreement (CLA) before changes can be
