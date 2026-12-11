@@ -23,7 +23,7 @@ const (
 	// connectorVersion is the MCP server version and the version of this Go
 	// module. The release workflows read it and tag go/v<connectorVersion>.
 	// Change it only in a release pull request.
-	connectorVersion = "0.0.0"
+	connectorVersion = "0.1.0"
 	// listToolsTimeout limits one list_tools call. list_tools is a sync
 	// operation.
 	listToolsTimeout = 30 * time.Second
