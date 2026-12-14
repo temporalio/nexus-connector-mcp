@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/nexus-mcp/inbound"
 
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/contract"
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/harness"

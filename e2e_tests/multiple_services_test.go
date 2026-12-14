@@ -12,7 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
+	"go.temporal.io/nexus-mcp/inbound"
 
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/contract"
 	gofixtures "github.com/temporalio/nexus-connector-mcp/e2e_tests/fixtures/go"

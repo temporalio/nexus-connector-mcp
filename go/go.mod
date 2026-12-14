@@ -1,4 +1,4 @@
-module github.com/temporalio/nexus-connector-mcp/go
+module go.temporal.io/nexus-mcp
 
 go 1.26.0
 

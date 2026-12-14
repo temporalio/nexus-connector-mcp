@@ -19,7 +19,7 @@ import (
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
+	"go.temporal.io/nexus-mcp/inbound"
 	"go.temporal.io/sdk/client"
 )
 

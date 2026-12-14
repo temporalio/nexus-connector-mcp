@@ -18,7 +18,7 @@ Connect MCP clients and servers through Temporal Nexus.
 
 | Language | Package | Docs |
 | --- | --- | --- |
-| Go | `github.com/temporalio/nexus-connector-mcp/go` | [go/README.md](go/README.md) |
+| Go | `go.temporal.io/nexus-mcp` | [go/README.md](go/README.md) |
 | Python | `temporalio-nexus-mcp` | [python/README.md](python/README.md) |
 | TypeScript | `@temporalio/nexus-mcp` | [typescript/README.md](typescript/README.md) |
 

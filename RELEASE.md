@@ -6,7 +6,7 @@ not publish a draft release from the GitHub UI.
 
 | Package | Registry | Version | Tag |
 | --- | --- | --- | --- |
-| `github.com/temporalio/nexus-connector-mcp/go` | Go module proxy | `connectorVersion` in `go/inbound/mcp_handler.go` | `go/v0.1.0` |
+| `go.temporal.io/nexus-mcp` | Go module proxy | `connectorVersion` in `go/inbound/mcp_handler.go` | `go/v0.1.0` |
 | `temporalio-nexus-mcp` | PyPI | `version` in `python/pyproject.toml` | `python/v0.1.0` |
 | `@temporalio/nexus-mcp` | npm | `version` in `typescript/package.json` | `typescript/v0.1.0` |
 
@@ -92,7 +92,7 @@ in the `testpypi` environment. The `pypi` job starts only after the TestPyPI upl
 
 ### 5. Check the release
 
-- Go: `GOPROXY=https://proxy.golang.org go list -m github.com/temporalio/nexus-connector-mcp/go@v0.1.0`
+- Go: `GOPROXY=https://proxy.golang.org go list -m go.temporal.io/nexus-mcp@v0.1.0`
 - Python: <https://test.pypi.org/project/temporalio-nexus-mcp/> and
   <https://pypi.org/project/temporalio-nexus-mcp/>
 - TypeScript: `npm view @temporalio/nexus-mcp versions`

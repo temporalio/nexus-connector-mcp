@@ -15,7 +15,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
 )
 
 // tasksMeta declares the tasks extension, as a client on MCP 2026-07-28 does

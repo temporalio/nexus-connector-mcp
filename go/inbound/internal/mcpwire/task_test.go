@@ -7,7 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
 )
 
 func TestTaskShapes(t *testing.T) {

@@ -26,7 +26,7 @@ import (
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // ToolOptions sets the MCP tool metadata for a marked operation.

@@ -14,8 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 const (

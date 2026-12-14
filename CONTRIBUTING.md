@@ -6,7 +6,7 @@ This guide tells you how to set up the repository, make a change, and open a pul
 
 | Directory     | Contents                                                                     |
 | ------------- | ---------------------------------------------------------------------------- |
-| `go/`         | Go module `github.com/temporalio/nexus-connector-mcp/go`.                    |
+| `go/`         | Go module `go.temporal.io/nexus-mcp`.                    |
 | `python/`     | Python package `temporalio-nexus-mcp`. Source is in `src/temporalio/nexusmcp`. |
 | `typescript/` | npm package `@temporalio/nexus-mcp`. Source is in `src`.                     |
 | `samples/`    | Runnable samples.                                                            |

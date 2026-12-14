@@ -16,7 +16,7 @@ import (
 	"log"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/temporalio/nexus-connector-mcp/go/outbound"
+	"go.temporal.io/nexus-mcp/outbound"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 )

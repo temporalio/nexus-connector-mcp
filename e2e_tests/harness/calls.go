@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
+	"go.temporal.io/nexus-mcp/inbound"
 )
 
 // Callers are the ways to call a Nexus-backed MCP tool:

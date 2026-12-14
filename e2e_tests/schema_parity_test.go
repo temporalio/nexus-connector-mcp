@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
+	"go.temporal.io/nexus-mcp/inbound"
 
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/contract"
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/harness"

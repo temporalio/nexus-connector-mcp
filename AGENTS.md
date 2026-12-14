@@ -23,7 +23,7 @@ the rules for agents.
 
 | Directory     | Contents                                                                   |
 | ------------- | -------------------------------------------------------------------------- |
-| `go/`         | Go module `github.com/temporalio/nexus-connector-mcp/go`.                  |
+| `go/`         | Go module `go.temporal.io/nexus-mcp`.                  |
 | `go/inbound`  | `NewServer`: returns an MCP server that maps MCP requests to Nexus.        |
 | `go/outbound` | `NewPlugin`: Worker plugin that proxies upstream MCP servers.              |
 | `go/nexusmcp` | `Tool`, `Register`: mark Nexus operations as MCP tools.                    |
@@ -63,7 +63,7 @@ cd python && uv run pytest tests/test_handler.py -k list_tools
 ### Go
 
 - `gci` enforces three import groups in order: standard library, third-party, local module
-  (`github.com/temporalio/nexus-connector-mcp/go`). `mise run format` fixes the order.
+  (`go.temporal.io/nexus-mcp`). `mise run format` fixes the order.
 - Tests use `testify` (`require`, not `assert`) and `t.Parallel()` where possible.
 
 ### Python
