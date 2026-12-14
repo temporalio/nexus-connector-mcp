@@ -1,5 +1,9 @@
 # OAuth outbound connector: private key JWT
 
+> [!NOTE]
+> This is a sample, not a supported component. It has not been tested against a real
+> authorization server. Check it against your authorization server before you rely on it.
+
 A sample Worker that proxies an upstream MCP server that requires OAuth. The Worker is an OAuth
 client. It gets access tokens with the client credentials grant, and authenticates with a private
 key JWT (RFC 7523) instead of a client secret.
