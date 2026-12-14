@@ -171,8 +171,11 @@ Activity completes. A failed upstream call fails the Activity. See [Failures](#f
 The proxy calls `client_factory` once for each discovery and each Activity attempt. The credentials
 stay in the Worker, because the Activity input holds only the tool name and arguments.
 
-The [OAuth sample](../samples/python/oauth_outbound_connector) connects to an upstream that
-requires OAuth.
+The OAuth samples connect to an upstream that requires OAuth. The Worker gets tokens with the client
+credentials grant:
+
+- [Client secret](../samples/python/oauth_outbound_connector).
+- [Kubernetes workload identity](../samples/python/oauth_workload_identity_outbound_connector): no stored credential.
 
 ### Activity defaults
 
