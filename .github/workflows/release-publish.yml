@@ -199,7 +199,7 @@ jobs:
 
       - run: mise run build:typescript
 
-      # Trusted publishing needs a recent npm.
+      # Staged publishing needs npm 11.15.0 or later. The latest Node 24 has it.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
@@ -207,8 +207,10 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      # npm needs a dist-tag other than latest for a pre-release version.
-      - name: Publish with npm trusted publishing
+      # The trusted publisher allows npm stage publish only. The staged version
+      # cannot be installed until a maintainer approves it on npm with 2FA. npm
+      # needs a dist-tag other than latest for a pre-release version.
+      - name: Stage with npm trusted publishing
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
@@ -216,5 +218,6 @@ jobs:
           if [[ $VERSION == *-* ]]; then
             dist_tag=next
           fi
-          npm publish "typescript/dist/temporalio-nexus-mcp-$VERSION.tgz" \
-            --access public --tag "$dist_tag" --ignore-scripts
+          npm stage publish "./typescript/dist/temporalio-nexus-mcp-$VERSION.tgz" \
+            --access public --provenance --tag "$dist_tag" --ignore-scripts
+          echo "Staged @temporalio/nexus-mcp@$VERSION. Approve it on npm." >> "$GITHUB_STEP_SUMMARY"

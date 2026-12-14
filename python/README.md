@@ -176,6 +176,7 @@ credentials grant:
 
 - [Client secret](../samples/python/oauth_outbound_connector).
 - [Private key JWT](../samples/python/oauth_private_key_jwt_outbound_connector): no shared secret.
+- [Kubernetes workload identity](../samples/python/oauth_workload_identity_outbound_connector): no stored credential.
 
 ### Activity defaults
 

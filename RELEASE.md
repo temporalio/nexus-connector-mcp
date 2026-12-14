@@ -88,6 +88,10 @@ creates the tag on that commit. For Python and TypeScript, it then builds that c
 upload job waits for approval in the `pypi` or `npm` environment. A maintainer approves the job in
 the workflow run, and the job uploads the package. The tag exists before the approval.
 
+The `npm` job stages the TypeScript package. A maintainer with publish access approves the staged
+version on npm with 2FA: on the package page under **Staged Packages**, or with
+`npm stage approve`. The version cannot be installed before the approval.
+
 Python uploads the same build twice. The `testpypi` job uploads to TestPyPI and waits for approval
 in the `testpypi` environment. The `pypi` job starts only after the TestPyPI upload succeeds.
 
@@ -108,6 +112,7 @@ in the `testpypi` environment. The `pypi` job starts only after the TestPyPI upl
 | `ref` is not on `main` or a `release/*` branch | Merge the change to `main` or a `release/*` branch, then run the workflow again with that branch. |
 | **Publish release** fails because it does not run from `main` | Run it again from `main`. `ref` chooses the commit. |
 | Nobody approves the upload job, or a maintainer rejects it | The tag and the release exist without a package. Re-run the job and approve it. |
+| Nobody approves the staged npm version | `npm view` does not list it. Approve it on npm. |
 | `ref` moved after step 2 | **Publish release** tags the commit it resolved and checked. That commit must still have the same version. |
 | **Release tag guard** fails | Delete the tag and the release, then follow the steps above. |
 
@@ -123,7 +128,7 @@ The Go proxy can fetch a tag as soon as it exists. A fetched version cannot chan
 
 TestPyPI, PyPI, and npm authenticate uploads with trusted publishing. Each trusted publisher names
 this repository, the workflow file `release-publish.yml`, and the environment `testpypi`, `pypi`,
-or `npm`.
+or `npm`. The npm trusted publisher allows `npm stage publish` only.
 
 The `testpypi`, `pypi`, and `npm` environments are set in the repository settings, under **Environments**. Each
 one accepts only runs from `main`, and needs a maintainer to approve each upload job.
