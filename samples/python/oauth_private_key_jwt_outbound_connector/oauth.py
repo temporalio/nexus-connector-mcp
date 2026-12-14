@@ -109,7 +109,7 @@ def load_signing_key(path: str) -> tuple[RSAPrivateKey, dict[str, Any]]:
     """
     key = load_pem_private_key(Path(path).read_bytes(), password=None)
     if not isinstance(key, RSAPrivateKey):
-        raise ValueError("private key is not an RSA key")
+        raise TypeError("private key is not an RSA key")
     jwk: dict[str, Any] = json.loads(RSAAlgorithm.to_jwk(key.public_key()))
     thumbprint_input = json.dumps(
         {"e": jwk["e"], "kty": "RSA", "n": jwk["n"]}, separators=(",", ":")
