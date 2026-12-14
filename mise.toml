@@ -64,6 +64,8 @@ run = [
   "cd ../samples/python && uv run --project ../../python --locked ruff format --check --config ../../python/pyproject.toml .",
   "cd ../samples/python/oauth_outbound_connector && uv run --project ../../../python --locked pyright .",
   "cd ../samples/python/oauth_outbound_connector && uv run --project ../../../python --locked mypy .",
+  "cd ../samples/python/oauth_private_key_jwt_outbound_connector && uv run --project ../../../python --locked pyright .",
+  "cd ../samples/python/oauth_private_key_jwt_outbound_connector && uv run --project ../../../python --locked mypy .",
   "cd ../e2e_tests/fixtures/python && uv run --project ../../../python --locked ruff check --config ../../../python/pyproject.toml .",
   "cd ../e2e_tests/fixtures/python && uv run --project ../../../python --locked ruff format --check --config ../../../python/pyproject.toml .",
   "cd ../e2e_tests/fixtures/python && uv run --project ../../../python --locked pyright .",
