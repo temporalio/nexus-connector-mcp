@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
 )
 
 // svcB is the second service of the tests with more than one service.

@@ -37,7 +37,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // fakeUpstream answers tools/list and tools/call for a real MCP client

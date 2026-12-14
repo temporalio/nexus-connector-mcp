@@ -2,15 +2,15 @@ module github.com/temporalio/nexus-connector-mcp/e2e_tests
 
 go 1.26.0
 
-replace github.com/temporalio/nexus-connector-mcp/go => ../go
+replace go.temporal.io/nexus-mcp => ../go
 
 require (
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nexus-rpc/sdk-go v0.8.0
 	github.com/stretchr/testify v1.12.1
-	github.com/temporalio/nexus-connector-mcp/go v0.0.0-00010101000000-000000000000
 	go.temporal.io/api v1.64.4
+	go.temporal.io/nexus-mcp v0.0.0-00010101000000-000000000000
 	go.temporal.io/sdk v1.53.0
 )
 

@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound"
+	"go.temporal.io/nexus-mcp/inbound"
 )
 
 // stubClient creates Nexus clients and has no other methods.

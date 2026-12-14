@@ -1,6 +1,6 @@
 # Nexus MCP Connector for Go
 
-Go module `github.com/temporalio/nexus-connector-mcp/go`. It serves Temporal Nexus operations as MCP
+Go module `go.temporal.io/nexus-mcp`. It serves Temporal Nexus operations as MCP
 tools.
 
 | Package | Purpose |
@@ -19,7 +19,7 @@ tools.
 ## Installation
 
 ```bash
-go get github.com/temporalio/nexus-connector-mcp/go
+go get go.temporal.io/nexus-mcp
 ```
 
 ## Mark operations as tools

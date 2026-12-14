@@ -9,7 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // invalidToolListError is an upstream tool list that the proxy cannot use. A

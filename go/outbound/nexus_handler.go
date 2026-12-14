@@ -27,7 +27,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/temporalnexus"
 
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 const (

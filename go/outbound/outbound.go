@@ -25,7 +25,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // ClientFactory connects to an upstream MCP server over HTTP or stdio. The

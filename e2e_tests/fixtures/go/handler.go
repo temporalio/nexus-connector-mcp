@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/nexus-rpc/sdk-go/nexus"
-	"github.com/temporalio/nexus-connector-mcp/go/nexusmcp"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/nexus-mcp/nexusmcp"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporalnexus"

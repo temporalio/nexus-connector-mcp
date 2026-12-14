@@ -2,12 +2,12 @@ module github.com/temporalio/nexus-connector-mcp/samples/go
 
 go 1.26.0
 
-replace github.com/temporalio/nexus-connector-mcp/go => ../../go
+replace go.temporal.io/nexus-mcp => ../../go
 
 require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/temporalio/nexus-connector-mcp/go v0.0.0-00010101000000-000000000000
+	go.temporal.io/nexus-mcp v0.0.0-00010101000000-000000000000
 	go.temporal.io/sdk v1.53.0
 	golang.org/x/oauth2 v0.36.0
 )

@@ -20,7 +20,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/temporalio/nexus-connector-mcp/go/nexusmcp"
+	"go.temporal.io/nexus-mcp/nexusmcp"
 )
 
 type lookupInput struct {

@@ -8,8 +8,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
-	"github.com/temporalio/nexus-connector-mcp/go/inbound/internal/mcpwire"
-	"github.com/temporalio/nexus-connector-mcp/go/internal/wire"
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 func TestResultKeepsLargeIntegers(t *testing.T) {
