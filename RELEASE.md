@@ -70,8 +70,9 @@ Open the draft on the releases page of the repository, or run:
 gh release view python/v0.1.0
 ```
 
-The generated notes list every commit since the previous release of any language. Edit the notes
-in the GitHub UI to keep the changes of this package. Do not publish the draft.
+The notes list the pull requests since the previous release of the same language. For the first
+release of a language, they list every commit. The notes include changes to all languages. Edit the
+notes in the GitHub UI to keep the changes of this package. Do not publish the draft.
 
 ### 4. Publish the release
 
