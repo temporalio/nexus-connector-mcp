@@ -245,6 +245,7 @@ The OAuth samples connect to an upstream that requires OAuth. The Worker gets to
 credentials grant:
 
 - [Client secret](../samples/go/oauth_outbound_connector).
+- [Private key JWT](../samples/go/oauth_private_key_jwt_outbound_connector): no shared secret.
 - [Kubernetes workload identity](../samples/go/oauth_workload_identity_outbound_connector): no stored credential.
 
 ### Activity defaults
