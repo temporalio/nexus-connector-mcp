@@ -1,5 +1,9 @@
 # OAuth outbound connector: Kubernetes workload identity
 
+> [!NOTE]
+> This is a sample, not a supported component. It has not been tested in a Kubernetes cluster or
+> against a real authorization server. Check it against your setup before you rely on it.
+
 A sample Worker that proxies an upstream MCP server that requires OAuth. The Worker is an OAuth
 client. It gets access tokens with the client credentials grant, and authenticates with its
 Kubernetes service account token instead of a secret or a key.
