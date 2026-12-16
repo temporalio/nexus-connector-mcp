@@ -1,0 +1,92 @@
+# Nexus MCP e2e sample. Run `just` to list the recipes.
+# Run each server recipe in its own terminal. See README.md for the order.
+
+# Python runs in the environment of the repository's python package. That
+# package must install as a wheel, not in editable mode.
+export UV_NO_EDITABLE := "1"
+
+python := "uv run --project ../../python"
+
+default:
+    @just --list
+
+# Start a local Temporal dev server with Standalone Nexus operations and Standalone Activities.
+temporal:
+    temporal server start-dev \
+        --dynamic-config-value nexusoperation.enableStandalone=true \
+        --dynamic-config-value activity.enableStandalone=true \
+        --dynamic-config-value frontend.activityAPIsEnabled=true \
+        --dynamic-config-value activity.enableCallbacks=true \
+        --dynamic-config-value history.enableChasm=true \
+        --dynamic-config-value history.enableCHASMCallbacks=true \
+        --dynamic-config-value history.enableTransitionHistory=true \
+        --dynamic-config-value 'nexusoperation.enabledCallbackKinds=["nexusHandler"]'
+
+# Create the Nexus endpoints of the two services. Run once per dev server.
+setup:
+    temporal operator nexus endpoint create --name lucky-number-endpoint \
+        --target-namespace default --target-task-queue lucky-number
+    temporal operator nexus endpoint create --name weather-endpoint \
+        --target-namespace default --target-task-queue weather
+
+# The third-party MCP server at http://127.0.0.1:9000/mcp. It does not use Temporal.
+third-party-mcp-server:
+    {{python}} third_party_mcp_server/main.py
+
+# The Nexus-backed MCP server: lucky-number tools. lang: go, python, or typescript.
+nexus-backed-mcp-server lang="python":
+    just _{{lang}} nexus_backed_mcp_server
+
+# The MCP proxy in front of the third-party MCP server. lang: go or python.
+mcp-proxy lang="python":
+    just _{{lang}} mcp_proxy
+
+# The inbound connector: an MCP server for both services at http://localhost:8080/mcp.
+inbound-connector:
+    go run ./inbound_connector
+
+# Build the stdio inbound connector to bin/inbound_connector_stdio. The MCP client starts it.
+build-stdio-connector:
+    go build -o bin/inbound_connector_stdio ./inbound_connector_stdio
+
+# MCP client: a Workflow that calls the lucky-number tools through NexusMCPClient. lang: python or typescript.
+workflow-caller lang="python":
+    just _{{lang}} mcp_client/workflow_caller
+
+# MCP client: calls the connector with the MCP tasks extension. No LLM.
+tasks-client:
+    {{python}} mcp_client/tasks_client/main.py
+
+# MCP client: an OpenAI Agents SDK agent that uses the connector. Needs OPENAI_API_KEY.
+openai-agent *prompt:
+    uv run mcp_client/openai_agent/main.py "{{prompt}}"
+
+agent_kit := "temporal-agent-kit[nexus-mcp,ui]>=0.17"
+
+# MCP client: the Worker of a Temporal Agent Kit agent that calls the tools over Nexus. Needs OPENAI_API_KEY.
+agent-kit-worker:
+    uv run mcp_client/agent_kit/main.py
+
+# The Agent Kit UI at http://localhost:8000. Chat with the Agent Kit agent there.
+agent-kit-ui:
+    uv run --no-project --with "{{agent_kit}}" temporal-agent-kit serve mcp_client/agent_kit/agents.toml --port 8000
+
+# Regenerate the schema of the Agent Kit agent after you change its handlers.
+[working-directory('mcp_client/agent_kit')]
+agent-kit-schema:
+    PYTHONPATH=. uv run --no-project --with "{{agent_kit}}" temporal-agent-kit schema main:NexusMCPAgentWorkflow -o NexusMCPAgent.schema.json
+
+_go dir:
+    go run ./{{dir}}/go
+
+_python dir:
+    {{python}} {{dir}}/python/main.py
+
+# The sample installs the local @temporalio/nexus-mcp package as a copy, so the
+# package is built before the sample installs it.
+_typescript dir:
+    pnpm --dir ../../typescript install --frozen-lockfile
+    pnpm --dir ../../typescript run build
+    pnpm install --frozen-lockfile
+    pnpm run build
+    node lib/{{dir}}/typescript/main.js

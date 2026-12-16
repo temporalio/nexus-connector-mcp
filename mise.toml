@@ -46,6 +46,8 @@ run = [
   "golangci-lint fmt --diff ./...",
   "cd ../samples/go && golangci-lint run -c ../../go/.golangci.yaml ./...",
   "cd ../samples/go && golangci-lint fmt -c ../../go/.golangci.yaml --diff ./...",
+  "cd ../samples/nexus_mcp_e2e && golangci-lint run -c ../../go/.golangci.yaml ./...",
+  "cd ../samples/nexus_mcp_e2e && golangci-lint fmt -c ../../go/.golangci.yaml --diff ./...",
   "cd ../e2e_tests && golangci-lint run -c ../go/.golangci.yaml --build-tags e2e ./...",
   "cd ../e2e_tests && golangci-lint fmt -c ../go/.golangci.yaml --diff ./...",
 ]
@@ -62,6 +64,12 @@ run = [
   "uv run --locked pydocstyle src",
   "cd ../samples/python && uv run --project ../../python --locked ruff check --config ../../python/pyproject.toml .",
   "cd ../samples/python && uv run --project ../../python --locked ruff format --check --config ../../python/pyproject.toml .",
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked ruff check --config ../../python/pyproject.toml .",
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked ruff format --check --config ../../python/pyproject.toml .",
+  # mcp_client/openai_agent and mcp_client/agent_kit declare their own dependencies, so the type
+  # checkers skip them.
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked pyright third_party_mcp_server nexus_backed_mcp_server mcp_proxy mcp_client/workflow_caller mcp_client/tasks_client",
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked mypy --explicit-package-bases third_party_mcp_server/main.py nexus_backed_mcp_server/python/main.py mcp_proxy/python/main.py mcp_client/workflow_caller/python/main.py mcp_client/tasks_client/main.py",
   "cd ../samples/python/oauth_outbound_connector && uv run --project ../../../python --locked pyright .",
   "cd ../samples/python/oauth_outbound_connector && uv run --project ../../../python --locked mypy .",
   "cd ../samples/python/oauth_private_key_jwt_outbound_connector && uv run --project ../../../python --locked pyright .",
@@ -84,6 +92,9 @@ run = [
   "pnpm --dir ../e2e_tests/fixtures/typescript install --frozen-lockfile",
   "cd ../e2e_tests/fixtures/typescript && ../../../typescript/node_modules/.bin/eslint src",
   "cd ../e2e_tests/fixtures/typescript && ../../../typescript/node_modules/.bin/prettier --check --config ../../../typescript/.prettierrc.json src eslint.config.mjs",
+  "pnpm --dir ../samples/nexus_mcp_e2e install --frozen-lockfile",
+  "pnpm --dir ../samples/nexus_mcp_e2e run build",
+  "cd ../samples/nexus_mcp_e2e && ../../typescript/node_modules/.bin/prettier --check --config ../../typescript/.prettierrc.json '**/typescript/*.ts'",
 ]
 
 [tasks.lint]
@@ -100,6 +111,7 @@ dir = "go"
 run = [
   "go fix ./...",
   "golangci-lint fmt ./...",
+  "cd ../samples/nexus_mcp_e2e && golangci-lint fmt -c ../../go/.golangci.yaml ./...",
   "cd ../e2e_tests && golangci-lint fmt -c ../go/.golangci.yaml ./...",
 ]
 
@@ -111,6 +123,8 @@ run = [
   "uv run --locked ruff format",
   "cd ../samples/python && uv run --project ../../python --locked ruff check --config ../../python/pyproject.toml --select I --fix .",
   "cd ../samples/python && uv run --project ../../python --locked ruff format --config ../../python/pyproject.toml .",
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked ruff check --config ../../python/pyproject.toml --select I --fix .",
+  "cd ../samples/nexus_mcp_e2e && uv run --project ../../python --locked ruff format --config ../../python/pyproject.toml .",
   "cd ../e2e_tests/fixtures/python && uv run --project ../../../python --locked ruff check --config ../../../python/pyproject.toml --select I --fix .",
   "cd ../e2e_tests/fixtures/python && uv run --project ../../../python --locked ruff format --config ../../../python/pyproject.toml .",
 ]
@@ -121,6 +135,7 @@ dir = "typescript"
 run = [
   "pnpm run format",
   "cd ../e2e_tests/fixtures/typescript && ../../../typescript/node_modules/.bin/prettier --write --config ../../../typescript/.prettierrc.json src eslint.config.mjs",
+  "cd ../samples/nexus_mcp_e2e && ../../typescript/node_modules/.bin/prettier --write --config ../../typescript/.prettierrc.json '**/typescript/*.ts'",
 ]
 
 [tasks.format]
@@ -157,7 +172,11 @@ depends = ["test:*"]
 [tasks."build:go"]
 description = "Build Go packages"
 dir = "go"
-run = ["go build ./...", "cd ../samples/go && go build -o /dev/null ./..."]
+run = [
+  "go build ./...",
+  "cd ../samples/go && go build -o /dev/null ./...",
+  "cd ../samples/nexus_mcp_e2e && go build -o /dev/null ./...",
+]
 
 [tasks."build:python"]
 description = "Build the Python sdist and wheel into python/dist"
