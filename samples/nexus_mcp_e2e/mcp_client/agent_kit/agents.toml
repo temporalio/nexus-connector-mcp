@@ -1,0 +1,11 @@
+# The agents that the Agent Kit UI lists. `just agent-kit-ui` registers them.
+# Regenerate the schema after you change the agent's handlers:
+#   just agent-kit-schema
+
+[[agents]]
+key = "nexus-mcp-agent"
+workflow_type = "NexusMCPAgent"
+schema = "NexusMCPAgent.schema.json"
+task_queue = "agent-kit"
+label = "Nexus MCP agent"
+description = "Calls the lucky-number and weather tools over Nexus."

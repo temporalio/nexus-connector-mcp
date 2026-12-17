@@ -1,0 +1,10 @@
+{
+  "extends": "@tsconfig/node22/tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./lib",
+    "rootDir": ".",
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["./**/typescript/*.ts"],
+  "exclude": ["./lib", "./node_modules"]
+}
