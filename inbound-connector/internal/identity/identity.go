@@ -1,3 +1,8 @@
+// Copied from github.com/temporalio/temporal-mcp, internal/identity/identity.go
+// at commit f0759545d2de7d82ae56e102060a516fa50b8db6, without exchange.go. Port
+// fixes across. The one change is the config import: this module's
+// internal/config has the same Auth and LoopbackHost.
+
 // Package identity makes the server an OAuth resource server: it verifies the
 // access tokens of MCP requests, serves the protected resource metadata that
 // tells clients where to get them, carries the verified caller to the code
@@ -30,7 +35,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
-	"github.com/temporalio/temporal-mcp/internal/config"
+	"github.com/temporalio/nexus-connector-mcp/inbound-connector/internal/config"
 )
 
 var signingAlgorithms = []jose.SignatureAlgorithm{

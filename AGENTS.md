@@ -29,6 +29,7 @@ the rules for agents.
 | `go/nexusmcp` | `Tool`, `Register`: mark Nexus operations as MCP tools.                    |
 | `python/`     | `temporalio-nexus-mcp`. Source is in `python/src/temporalio/nexusmcp`.    |
 | `typescript/` | `@temporalio/nexus-mcp`. Source is in `typescript/src`.                    |
+| `inbound-connector/` | `nexus-mcp-inbound` binary: runs `inbound.NewServer` from a YAML config. |
 
 Each language directory is a separate package with its own lockfile. The root `mise.toml` pins the
 tools and defines the tasks.

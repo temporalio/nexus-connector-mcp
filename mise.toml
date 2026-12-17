@@ -46,6 +46,8 @@ run = [
   "golangci-lint fmt --diff ./...",
   "cd ../samples/go && golangci-lint run -c ../../go/.golangci.yaml ./...",
   "cd ../samples/go && golangci-lint fmt -c ../../go/.golangci.yaml --diff ./...",
+  "cd ../inbound-connector && golangci-lint run ./...",
+  "cd ../inbound-connector && golangci-lint fmt --diff ./...",
   "cd ../e2e_tests && golangci-lint run -c ../go/.golangci.yaml --build-tags e2e ./...",
   "cd ../e2e_tests && golangci-lint fmt -c ../go/.golangci.yaml --diff ./...",
 ]
@@ -101,6 +103,7 @@ run = [
   "go fix ./...",
   "golangci-lint fmt ./...",
   "cd ../e2e_tests && golangci-lint fmt -c ../go/.golangci.yaml ./...",
+  "cd ../inbound-connector && golangci-lint fmt ./...",
 ]
 
 [tasks."format:python"]
@@ -134,7 +137,7 @@ depends = ["format:*"]
 [tasks."test:go"]
 description = "Run Go unit tests"
 dir = "go"
-run = "go test -race -cover ./..."
+run = ["go test -race -cover ./...", "cd ../inbound-connector && go test -race -cover ./..."]
 
 [tasks."test:python"]
 description = "Run Python unit tests"
@@ -157,7 +160,11 @@ depends = ["test:*"]
 [tasks."build:go"]
 description = "Build Go packages"
 dir = "go"
-run = ["go build ./...", "cd ../samples/go && go build -o /dev/null ./..."]
+run = [
+  "go build ./...",
+  "cd ../samples/go && go build -o /dev/null ./...",
+  "cd ../inbound-connector && go build -o /dev/null .",
+]
 
 [tasks."build:python"]
 description = "Build the Python sdist and wheel into python/dist"

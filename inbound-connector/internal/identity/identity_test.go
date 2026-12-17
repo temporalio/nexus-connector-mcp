@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,7 +24,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
-	"github.com/temporalio/temporal-mcp/internal/config"
+	"github.com/temporalio/nexus-connector-mcp/inbound-connector/internal/config"
 )
 
 const (
@@ -306,24 +304,6 @@ func TestDiscoversIssuerOnUse(t *testing.T) {
 	}
 	if n := up.count(discoveryPath); n != 1 {
 		t.Errorf("discovery requests = %d, want 1", n)
-	}
-
-	t.Setenv("TOKEN_EXCHANGE_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(newKey(t))})))
-	exchange := TokenExchange(authConfig("http://"+addr), &config.TokenExchange{PrivateKey: config.Secret{Env: "TOKEN_EXCHANGE_KEY"}}, slog.New(slog.DiscardHandler))
-	up.override("/token", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"access_token":"temporal-token"}`) })
-	caller := &Caller{AccessToken: token(up)}
-	for _, doc := range []string{
-		discovery("http://"+addr, "http://"+addr+keysPath),
-		fmt.Sprintf(`{"issuer":%q,"jwks_uri":%q,"token_endpoint":"/token"}`, "http://"+addr, "http://"+addr+keysPath),
-	} {
-		serveDiscovery(doc)
-		if _, err := exchange(context.Background(), caller); err == nil || !strings.Contains(err.Error(), "token_endpoint") {
-			t.Errorf("discovery document %s: exchange error = %v, want one about its token_endpoint", doc, err)
-		}
-	}
-	up.override(discoveryPath, nil)
-	if got, err := exchange(context.Background(), caller); got != "temporal-token" || err != nil {
-		t.Errorf("fixed discovery document: exchange = %q, %v; want %q", got, err, "temporal-token")
 	}
 }
 

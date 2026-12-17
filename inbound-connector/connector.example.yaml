@@ -1,0 +1,29 @@
+# Sample config for nexus-mcp-inbound. See README.md.
+
+temporal:
+  profile: default                  # standard Temporal client config (envconfig)
+  codec:                            # optional: remote codec server for encrypted payloads
+    endpoint: https://codec.example.com
+    auth: { bearer_token_env: CODEC_TOKEN }
+
+listen:
+  address: ":8080"
+  public_url: https://connector.example.com
+
+auth:
+  issuer: https://login.example.com/
+  audience: https://connector.example.com
+  required_scopes: [mcp:access]
+
+servers:
+  - name: environments              # served at /mcp/environments
+    endpoint: platform-endpoint
+    service: environments
+  - name: tickets                   # served at /mcp/tickets
+    endpoint: mcp-tools-endpoint
+    service: tickets
+
+authorization:                      # no match = no access
+  rules:
+    - { scope: platform:tools, servers: [environments, tickets] }
+    - { scope: support:tools,  servers: [tickets] }
