@@ -1,0 +1,24 @@
+# https://golangci-lint.run/usage/configuration/
+# The settings of go/.golangci.yaml, except that internal/identity, copied from
+# temporal-mcp, keeps its unchecked errors, so that fixes port across.
+
+version: "2"
+
+linters:
+  default: standard
+  exclusions:
+    rules:
+      - path: internal/identity/
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
+      custom-order: true

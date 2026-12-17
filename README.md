@@ -22,6 +22,9 @@ Connect MCP clients and servers through Temporal Nexus.
 | Python | `temporalio-nexus-mcp` | [python/README.md](python/README.md) |
 | TypeScript | `@temporalio/nexus-mcp` | [typescript/README.md](typescript/README.md) |
 
+To run the inbound connector without writing Go, use the `nexus-mcp-inbound` binary. See
+[inbound-connector/README.md](inbound-connector/README.md).
+
 ## How it works
 
 ```mermaid
