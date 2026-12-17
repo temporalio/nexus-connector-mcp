@@ -56,8 +56,11 @@ from other issuers. For those, use the [private key JWT sample](../oauth_private
 
 ## Run
 
+Run from this directory. The recipe is in [`samples/go/justfile`](../justfile) and passes its
+arguments to `go run .`:
+
 ```bash
-go run . \
+just oauth-workload-identity-outbound-connector \
   -upstream https://mcp.example.com/mcp \
   -token-url https://login.example.com/oauth/token \
   -client-id mcp-proxy \

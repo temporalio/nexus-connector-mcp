@@ -10,8 +10,11 @@ client. It gets access tokens with the client credentials grant.
 
 ## Run
 
+Run from this directory. The recipe is in [`samples/go/justfile`](../justfile) and passes its
+arguments to `go run .`:
+
 ```bash
-OAUTH_CLIENT_SECRET=... go run . \
+OAUTH_CLIENT_SECRET=... just oauth-outbound-connector \
   -upstream https://mcp.example.com/mcp \
   -token-url https://login.example.com/oauth/token \
   -client-id mcp-proxy \

@@ -10,8 +10,11 @@ an OAuth resource server. It accepts JWT access tokens from one trusted issuer.
 
 ## Run
 
+Run from this directory. The recipe is in [`samples/go/justfile`](../justfile) and passes its
+arguments to `go run .`:
+
 ```bash
-go run . \
+just oauth-inbound-connector \
   -resource https://connector.example.com/mcp \
   -issuer https://login.example.com \
   -audience https://connector.example.com \

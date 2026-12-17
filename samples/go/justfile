@@ -1,0 +1,28 @@
+# Go samples. Run `just` to list the recipes.
+# Each recipe runs in its sample's directory and passes its arguments to the
+# sample. See the sample's README.md for the arguments.
+
+set positional-arguments
+
+default:
+    @just --list
+
+# Inbound connector served over HTTP behind OAuth.
+[working-directory('oauth_inbound_connector')]
+oauth-inbound-connector *args:
+    go run . "$@"
+
+# Outbound connector Worker. OAuth with a client secret.
+[working-directory('oauth_outbound_connector')]
+oauth-outbound-connector *args:
+    go run . "$@"
+
+# Outbound connector Worker. OAuth with a private key JWT.
+[working-directory('oauth_private_key_jwt_outbound_connector')]
+oauth-private-key-jwt-outbound-connector *args:
+    go run . "$@"
+
+# Outbound connector Worker. OAuth with a Kubernetes service account token.
+[working-directory('oauth_workload_identity_outbound_connector')]
+oauth-workload-identity-outbound-connector *args:
+    go run . "$@"

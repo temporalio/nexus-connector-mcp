@@ -56,10 +56,11 @@ from other issuers. For those, use the [private key JWT sample](../oauth_private
 
 ## Run
 
-Run from the [`python`](../../../python) directory, so `uv` uses its environment:
+Run from this directory. The recipe is in [`samples/python/justfile`](../justfile). It runs
+`main.py` in the environment of the [`python`](../../../python) package and passes its arguments:
 
 ```bash
-uv run ../samples/python/oauth_workload_identity_outbound_connector/main.py \
+just oauth-workload-identity-outbound-connector \
   --upstream https://mcp.example.com/mcp \
   --issuer https://login.example.com \
   --client-id mcp-proxy \

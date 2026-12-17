@@ -41,8 +41,11 @@ key JWT (RFC 7523) instead of a client secret.
 
 ## Run
 
+Run from this directory. The recipe is in [`samples/go/justfile`](../justfile) and passes its
+arguments to `go run .`:
+
 ```bash
-go run . \
+just oauth-private-key-jwt-outbound-connector \
   -upstream https://mcp.example.com/mcp \
   -issuer https://login.example.com \
   -token-url https://login.example.com/oauth/token \

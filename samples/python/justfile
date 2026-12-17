@@ -1,0 +1,26 @@
+# Python samples. Run `just` to list the recipes.
+# Each recipe runs in its sample's directory and passes its arguments to the
+# sample. See the sample's README.md for the arguments.
+
+set positional-arguments
+
+# The samples run in the environment of the repository's python package.
+python := "uv run --project ../../../python"
+
+default:
+    @just --list
+
+# Outbound connector Worker. OAuth with a client secret.
+[working-directory('oauth_outbound_connector')]
+oauth-outbound-connector *args:
+    {{ python }} main.py "$@"
+
+# Outbound connector Worker. OAuth with a private key JWT.
+[working-directory('oauth_private_key_jwt_outbound_connector')]
+oauth-private-key-jwt-outbound-connector *args:
+    {{ python }} main.py "$@"
+
+# Outbound connector Worker. OAuth with a Kubernetes service account token.
+[working-directory('oauth_workload_identity_outbound_connector')]
+oauth-workload-identity-outbound-connector *args:
+    {{ python }} main.py "$@"
