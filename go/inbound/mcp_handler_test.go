@@ -256,15 +256,15 @@ func TestCallToolStartsOperationAndKeepsLargeIntegers(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"id":9007199254740993`)
 
-	// tools/call starts the operation with the tool name. It does not call
-	// list_tools first.
-	require.Equal(t, []string{"lookup"}, fake.startedOperations())
+	// tools/call checks the name against list_tools, then starts the operation
+	// with the tool name.
+	require.Equal(t, []string{"list_tools", "lookup"}, fake.startedOperations())
 	require.Equal(t, []client.NexusClientOptions{{Endpoint: "ep-a", Service: "svc-a"}}, fake.nexusClients)
-	start := fake.starts[0]
+	start := fake.starts[1]
 	require.Regexp(t, `^mcp-inbound-stdio-svc-a-ep-a-lookup-[0-9a-f]{32}$`, start.ID)
 	require.Equal(t, enumspb.NEXUS_OPERATION_ID_REUSE_POLICY_REJECT_DUPLICATE, start.IDReusePolicy)
 	require.Zero(t, start.ScheduleToCloseTimeout)
-	require.Equal(t, map[string]any{"id": json.Number("9007199254740993")}, fake.inputs[0])
+	require.Equal(t, map[string]any{"id": json.Number("9007199254740993")}, fake.inputs[1])
 }
 
 func TestCallToolWithoutArgumentsSendsEmptyObject(t *testing.T) {
@@ -274,7 +274,7 @@ func TestCallToolWithoutArgumentsSendsEmptyObject(t *testing.T) {
 	c := newConnector(fake, Options{})
 	_, err := call(t.Context(), c, "lookup", "")
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{}, fake.inputs[0])
+	require.Equal(t, map[string]any{}, fake.inputs[1])
 }
 
 func TestCallToolRejectsNonObjectArguments(t *testing.T) {
@@ -296,24 +296,28 @@ func TestCallToolRejectsNonObjectArguments(t *testing.T) {
 	}
 }
 
-func TestCallToolRejectsListToolsAndEmptyName(t *testing.T) {
+func TestCallToolRejectsNamesThatAreNotListed(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"", "list_tools"} {
+	// "unlisted" is an operation of the service that list_tools does not
+	// return.
+	for _, name := range []string{"", "list_tools", "__temporal_op", "missing", "unlisted"} {
 		fake := newFakeClient()
+		fake.results["unlisted"] = `{}`
 		_, err := call(t.Context(), newConnector(fake, Options{}), name, "")
-		var rpcErr *jsonrpc.Error
-		require.ErrorAs(t, err, &rpcErr, name)
-		require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcErr.Code)
-		require.Empty(t, fake.startedOperations())
+		requireRPCError(t, err, jsonrpc.CodeInvalidParams, fmt.Sprintf("unknown tool %q", name))
+		require.Equal(t, []string{"list_tools"}, fake.startedOperations(), name)
 	}
 }
 
 func TestFailuresBecomeToolErrors(t *testing.T) {
 	t.Parallel()
 
-	c := newConnector(newFakeClient(), Options{})
-	// "missing" is not an operation of the service, so the operation fails.
+	fake := newFakeClient()
+	fake.toolList = tools("fails", "bad_start", "missing")
+	c := newConnector(fake, Options{})
+	// The service lists "missing" but does not have the operation, so the
+	// operation fails.
 	for _, name := range []string{"fails", "bad_start", "missing"} {
 		result, err := call(t.Context(), c, name, "")
 		require.NoError(t, err)
@@ -341,7 +345,7 @@ func TestCancelledCallCancelsOperation(t *testing.T) {
 	_, err := call(ctx, newConnector(fake, Options{}), "slow", "")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Len(t, fake.cancelled, 1)
-	require.Equal(t, fake.starts[0].ID, fake.cancelled[0])
+	require.Equal(t, fake.starts[1].ID, fake.cancelled[0])
 }
 
 func TestListToolsKeepsOutputSchemaAndDisablesCaching(t *testing.T) {
@@ -433,7 +437,7 @@ func TestCallerIdentityAddsOwnerHash(t *testing.T) {
 	fake := newFakeClient()
 	_, err := call(ctx, newConnector(fake, Options{}), "lookup", "")
 	require.NoError(t, err)
-	require.Regexp(t, `-430ea27824a993fe1754730c8434fbd26a9cde578fdcb0e68da3cdb85bd272d4-[0-9a-f]{32}$`, fake.starts[0].ID)
+	require.Regexp(t, `-430ea27824a993fe1754730c8434fbd26a9cde578fdcb0e68da3cdb85bd272d4-[0-9a-f]{32}$`, fake.starts[1].ID)
 
 	custom := newConnector(newFakeClient(), Options{CallerIdentity: func(context.Context) (string, bool) { return "issuer#bob", true }})
 	require.Equal(t, ownerHash("issuer#bob"), custom.owner(t.Context()))
@@ -484,9 +488,8 @@ func TestServerOverMCPClient(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, failed.IsError)
 
-	missing, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "missing"})
-	require.NoError(t, err)
-	require.True(t, missing.IsError)
+	_, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "missing"})
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, `unknown tool "missing"`)
 
 	// The in-memory transport has no HTTP header, so the transport is stdio.
 	require.True(t, strings.HasPrefix(fake.starts[0].ID, "mcp-inbound-stdio-"))

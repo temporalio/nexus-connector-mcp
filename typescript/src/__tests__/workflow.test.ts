@@ -69,6 +69,12 @@ test('listTools keeps boolean subschemas and other fields', async (t) => {
 for (const [title, tools, message] of [
   ['duplicate tool names', { tools: [TOOLS.tools[0], TOOLS.tools[0]] }, /more than once/],
   ['a tool without a name', { tools: [{ name: '', inputSchema: { type: 'object' } }] }, /without a name/],
+  ['a tool with a blank name', { tools: [{ name: ' ', inputSchema: { type: 'object' } }] }, /without a name/],
+  [
+    'a reserved tool name',
+    { tools: [{ name: 'list_tools', inputSchema: { type: 'object' } }] },
+    /reserved tool name "list_tools"/,
+  ],
   ['a tool with a bad name type', { tools: [{ name: 5 }] }, /invalid tool list/],
   ['a tool without an input schema', { tools: [{ name: 'a' }] }, /invalid tool list/],
   [
@@ -111,16 +117,67 @@ test('callTool calls the operation of the same name', async (t) => {
   t.falsy(result.isError);
   t.deepEqual(result.content, [{ type: 'text', text: '{\n  "answer": 42\n}' }]);
 
+  // Only the first call lists the tools.
   await client.callTool('lookup');
   t.deepEqual(fake.calls, [
+    ['list_tools', null],
     ['lookup', { q: 'x' }],
     ['lookup', {}],
   ]);
 });
 
-test('empty and list_tools names throw InvalidParams', async (t) => {
+test('callTool does not run an operation that is not listed', async (t) => {
+  const { client, fake } = fakeClient({ internal: 'secret' });
+  await client.listTools();
+  const result = await client.callTool('internal');
+  t.true(result.isError);
+  t.deepEqual(result.content, [{ type: 'text', text: 'Unknown tool "internal"' }]);
+  // The miss refreshes the list once. The operation does not run.
+  t.deepEqual(fake.calls, [
+    ['list_tools', null],
+    ['list_tools', null],
+  ]);
+});
+
+test('callTool finds a tool that was added after the last list', async (t) => {
+  const { client, fake } = fakeClient({ late: 'ok' });
+  await client.listTools();
+  fake.results['list_tools'] = { tools: [{ name: 'late', inputSchema: { type: 'object' } }] };
+  const result = await client.callTool('late');
+  t.falsy(result.isError);
+  t.deepEqual(
+    fake.calls.map(([name]) => name),
+    ['list_tools', 'list_tools', 'late'],
+  );
+});
+
+test('callTool checks the list that it read when a parallel call reads an older one', async (t) => {
+  const { client } = fakeClient({ lookup: 'ok', late: 'ok' });
+  const lists: ((list: unknown) => void)[] = [];
+  const internals = client as unknown as { execute: (operation: string, input: unknown) => Promise<unknown> };
+  const execute = internals.execute;
+  internals.execute = (operation, input) =>
+    operation === 'list_tools' ? new Promise((resolve) => lists.push(resolve)) : execute(operation, input);
+  const calls = [client.callTool('lookup'), client.callTool('late')];
+  // The newer list arrives first, and the older one replaces it.
+  lists[1]?.({ tools: [...TOOLS.tools, { name: 'late', inputSchema: { type: 'object' } }] });
+  lists[0]?.(TOOLS);
+  for (const result of await Promise.all(calls)) {
+    t.falsy(result.isError);
+  }
+});
+
+test('a failed list becomes a tool error', async (t) => {
+  const { client, fake } = fakeClient({ list_tools: ApplicationFailure.create({ message: 'down' }) });
+  const result = await client.callTool('lookup');
+  t.true(result.isError);
+  t.deepEqual(result.content, [{ type: 'text', text: 'down' }]);
+  t.deepEqual(fake.calls, [['list_tools', null]]);
+});
+
+test('empty and reserved names throw InvalidParams', async (t) => {
   const { client, fake } = fakeClient();
-  for (const name of ['', 'list_tools']) {
+  for (const name of ['', ' ', 'list_tools', '__temporal_op']) {
     const err = await t.throwsAsync(client.callTool(name), { instanceOf: McpError });
     t.is(err?.code, ErrorCode.InvalidParams);
   }
@@ -236,16 +293,17 @@ test('operations get a one-minute scheduleToCloseTimeout by default', async (t) 
 test('startToCloseTimeout turns off the default timeout', async (t) => {
   const { client, options } = recordingClient({ startToCloseTimeout: '5 minutes' });
   await client.callTool('lookup');
-  t.deepEqual(options, [{ startToCloseTimeout: '5 minutes' }]);
+  // callTool lists the tools first, with the client options.
+  t.deepEqual(options, [{ startToCloseTimeout: '5 minutes' }, { startToCloseTimeout: '5 minutes' }]);
 });
 
 test('call options override client options key by key', async (t) => {
   const { client, options } = recordingClient({ scheduleToCloseTimeout: '5 minutes', cancellationType: 'ABANDON' });
-  await client.callTool('lookup', {}, { scheduleToCloseTimeout: '10 minutes', summary: 'lookup' });
   await client.listTools({ summary: 'list' });
+  await client.callTool('lookup', {}, { scheduleToCloseTimeout: '10 minutes', summary: 'lookup' });
   t.deepEqual(options, [
-    { scheduleToCloseTimeout: '10 minutes', cancellationType: 'ABANDON', summary: 'lookup' },
     { scheduleToCloseTimeout: '5 minutes', cancellationType: 'ABANDON', summary: 'list' },
+    { scheduleToCloseTimeout: '10 minutes', cancellationType: 'ABANDON', summary: 'lookup' },
   ]);
 });
 
