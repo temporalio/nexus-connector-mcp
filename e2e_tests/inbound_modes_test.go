@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/nexus-mcp/inbound"
 
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/contract"
+	gofixtures "github.com/temporalio/nexus-connector-mcp/e2e_tests/fixtures/go"
 	"github.com/temporalio/nexus-connector-mcp/e2e_tests/harness"
 )
 
@@ -209,35 +210,53 @@ func TestClientCancelCancelsTheOperation(t *testing.T) {
 	requireWorkflowStatus(ctx, t, contract.SlowWorkflowID(message), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
 }
 
-func TestUnknownToolIsToolError(t *testing.T) {
+func TestUnknownToolIsInvalidParams(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
 	defer cancel()
 
 	client := taskClient(t, inbound.NeverReturnTask)
-	_, tool, err := client.CallTool(ctx, "missing", contract.Input{Message: "x"})
-	require.NoError(t, err)
-	require.NotNil(t, tool)
-	require.True(t, tool.IsError)
+	_, _, err := client.CallTool(ctx, "missing", contract.Input{Message: "x"})
+	require.ErrorContains(t, err, `unknown tool \"missing\"`)
+	require.ErrorContains(t, err, "-32602")
 }
 
-// TestUnknownToolFromMCPClient calls a tool that the handler of each language
-// does not have, from the Go MCP client through the connector.
-func TestUnknownToolFromMCPClient(t *testing.T) {
+// TestUnlistedOperation calls an operation that the service has but list_tools
+// does not return. No caller can start it.
+func TestUnlistedOperation(t *testing.T) {
 	t.Parallel()
 
-	for _, lang := range harness.Langs {
-		t.Run(lang, func(t *testing.T) {
+	endpoint, _, err := env.ToolListsHandlers()
+	require.NoError(t, err)
+	for _, caller := range harness.Callers {
+		t.Run(caller, func(t *testing.T) {
 			t.Parallel()
-			endpoint, err := env.Handler(lang)
-			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
 			defer cancel()
 
-			result, err := env.CallTool(ctx, "go-mcp", endpoint, contract.Service, "missing", contract.Input{Message: "x"})
-			require.NoError(t, err)
-			require.Equal(t, contract.Tools, result.Tools)
-			require.True(t, result.IsError)
+			result, err := env.CallTool(ctx, caller, endpoint, gofixtures.ListService, gofixtures.UnlistedOperation, contract.Input{Message: "x"})
+			requireUnknownTool(t, caller, result, err)
+			if caller == "go-mcp" {
+				return
+			}
+			require.Equal(t, []string{gofixtures.ListTool}, result.Tools)
+			for _, operation := range scheduledOperations(ctx, t, result.WorkflowID) {
+				require.Equal(t, "list_tools", operation.Operation)
+			}
 		})
 	}
+}
+
+// requireUnknownTool requires that a call failed because the tool is not in
+// the tool list. The connector returns a JSON-RPC error. NexusMCPClient
+// returns a tool error.
+func requireUnknownTool(t *testing.T, caller string, result harness.CallResult, err error) {
+	t.Helper()
+	if caller == "go-mcp" {
+		require.ErrorContains(t, err, "unknown tool")
+		return
+	}
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	require.Contains(t, result.Text, "Unknown tool")
 }

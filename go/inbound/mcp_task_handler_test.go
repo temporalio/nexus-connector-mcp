@@ -42,7 +42,7 @@ func TestTaskHandoff(t *testing.T) {
 		task := result.(*mcpwire.CreateTaskResult)
 		require.Equal(t, "task", task.ResultType)
 		require.Equal(t, "working", task.Status)
-		require.Equal(t, fake.starts[0].ID, task.TaskID)
+		require.Equal(t, fake.starts[1].ID, task.TaskID)
 	})
 
 	t.Run("threshold returns the result when it is ready", func(t *testing.T) {

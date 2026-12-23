@@ -42,6 +42,9 @@ const (
 	// ListTool is the tool of ListService. It echoes its input as a sync
 	// operation.
 	ListTool = "tools"
+	// UnlistedOperation is an operation of ListService that its list_tools
+	// does not return. It echoes its input as a sync operation.
+	UnlistedOperation = "unlisted"
 	// SlowToolsService has a list_tools that returns an empty list after
 	// SlowToolsDelay, or earlier when its context ends.
 	SlowToolsService = "slow_tools"
@@ -90,7 +93,7 @@ func newToolListServices() (services, slow []*nexus.Service, err error) {
 		add(&services, ReservedToolsService, fixed(listToolsOperation)),
 		add(&services, BlankToolsService, fixed("  ")),
 		add(&services, InvalidNameToolsService, fixed(InvalidNameTool), echo(InvalidNameTool)),
-		add(&services, ListService, fixed(ListTool), echo(ListTool)),
+		add(&services, ListService, fixed(ListTool), echo(ListTool), echo(UnlistedOperation)),
 		add(&slow, SlowToolsService, delayed),
 	)
 }

@@ -68,9 +68,8 @@ func TestOutbound(t *testing.T) {
 }
 
 // TestOutboundToolNewUpstream calls a tool that the upstream adds after the
-// proxy cached the tool list. The proxy has its own upstream, and the
-// connector serves one service without prefixes, so tools/call does not list
-// the tools. The proxy refreshes its tool list on the cache miss.
+// proxy cached the tool list. The proxy has its own upstream. tools/call lists
+// the tools, and list_tools of the proxy reads the upstream.
 func TestOutboundToolNewUpstream(t *testing.T) {
 	t.Parallel()
 
@@ -108,18 +107,19 @@ func TestOutboundToolNewUpstream(t *testing.T) {
 func TestOutboundUnknownTool(t *testing.T) {
 	t.Parallel()
 
-	for _, proxy := range harness.ProxyLangs {
-		t.Run(proxy, func(t *testing.T) {
-			t.Parallel()
-			endpoint, err := env.Proxy(proxy)
-			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
-			defer cancel()
+	for _, caller := range harness.Callers {
+		for _, proxy := range harness.ProxyLangs {
+			t.Run(caller+"/"+proxy, func(t *testing.T) {
+				t.Parallel()
+				endpoint, err := env.Proxy(proxy)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+				defer cancel()
 
-			result, err := env.CallTool(ctx, "go-mcp", endpoint, harness.UpstreamService, "missing", contract.Input{Message: "x"})
-			require.NoError(t, err)
-			require.True(t, result.IsError)
-		})
+				result, err := env.CallTool(ctx, caller, endpoint, harness.UpstreamService, "missing", contract.Input{Message: "x"})
+				requireUnknownTool(t, caller, result, err)
+			})
+		}
 	}
 }
 

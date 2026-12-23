@@ -100,6 +100,9 @@ class AgentWorkflow:
 - `list_tools` returns `list[mcp.types.Tool]`.
 - `call_tool` returns `mcp.types.CallToolResult`. A failed operation returns a result with
   `is_error` set.
+- `call_tool` runs only the operations that `list_tools` returns. It checks the name against the last
+  list, and runs `list_tools` once if the name is not there. A name that is still not listed returns a
+  result with `is_error` set.
 - The Workflow waits for each operation durably. Workflow cancellation cancels the operation.
 - `nexus_operation_config` sets the Nexus operation options, such as timeouts. Pass it to the
   constructor for all operations, or to `list_tools` and `call_tool` for one call. A call option
