@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -68,8 +69,8 @@ func TestOutbound(t *testing.T) {
 }
 
 // TestOutboundToolNewUpstream calls a tool that the upstream adds after the
-// proxy cached the tool list. The proxy has its own upstream. tools/call lists
-// the tools, and list_tools of the proxy reads the upstream.
+// connector cached the tool list. The proxy has its own upstream. tools/call
+// lists the tools again, because the cached list does not have the name.
 func TestOutboundToolNewUpstream(t *testing.T) {
 	t.Parallel()
 
@@ -95,12 +96,29 @@ func TestOutboundToolNewUpstream(t *testing.T) {
 			require.False(t, result.IsError, "tool error: %s", contentText(result))
 			late := "late_" + uuid.NewString()[:8]
 			upstream.AddEcho(late)
+			listed, err := session.ListTools(ctx, nil)
+			require.NoError(t, err)
+			require.Positive(t, listed.TTLMs)
+			require.False(t, hasTool(listed, late))
 			result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: late, Arguments: contract.Input{Message: "late"}})
 			require.NoError(t, err)
 			require.False(t, result.IsError, "tool error: %s", contentText(result))
 			require.Equal(t, contract.Output{Message: "late", Kind: gofixtures.KindUpstream}, structured(t, result))
+
+			// The call updated the list for all sessions.
+			other, err := harness.ConnectMCP(ctx, url)
+			require.NoError(t, err)
+			defer func() { _ = other.Close() }()
+			listed, err = other.ListTools(ctx, nil)
+			require.NoError(t, err)
+			require.True(t, hasTool(listed, late))
 		})
 	}
+}
+
+// hasTool reports whether list has the tool name.
+func hasTool(list *mcp.ListToolsResult, name string) bool {
+	return slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == name })
 }
 
 // TestOutboundUnknownTool calls a tool that the upstream does not list.

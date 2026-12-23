@@ -1,5 +1,6 @@
 """Tests for temporalio.nexusmcp.workflow.NexusMCPClient."""
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -125,6 +126,69 @@ async def test_call_tool_calls_the_operation_of_the_same_name(
         ("lookup", {"q": "x"}),
         ("lookup", {}),
     ]
+
+
+async def test_list_tools_caches_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, fake = _client(monkeypatch, {"lookup": "ok"})
+    first = await client.list_tools()
+    # A change to a returned tool does not change the cache.
+    first[0].name = "changed"
+    assert [tool.name for tool in await client.list_tools()] == ["lookup", "slow"]
+    await client.call_tool("lookup")
+    assert [name for name, _ in fake.calls] == ["list_tools", "lookup"]
+
+    client.invalidate_tools_cache()
+    await client.call_tool("lookup")
+    await client.list_tools()
+    assert [name for name, _ in fake.calls][2:] == ["list_tools", "lookup"]
+
+
+async def test_list_tools_without_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeNexus({"list_tools": _TOOLS, "lookup": "ok"})
+    client = NexusMCPClient(service="s", endpoint="e", cache_tools_list=False)
+    monkeypatch.setattr(client, "_execute", fake.execute)
+    await client.list_tools()
+    await client.list_tools()
+    # call_tool checks the name against the last list.
+    await client.call_tool("lookup")
+    assert [name for name, _ in fake.calls] == ["list_tools", "list_tools", "lookup"]
+
+
+async def test_invalidate_during_list_tools_does_not_cache_the_older_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, fake = _client(monkeypatch, {})
+
+    async def execute(operation: str, argument: Any, config: Any) -> Any:
+        client.invalidate_tools_cache()
+        return await fake.execute(operation, argument, config)
+
+    monkeypatch.setattr(client, "_execute", execute)
+    assert len(await client.list_tools()) == 2
+    await client.list_tools()
+    assert len(fake.calls) == 2
+
+
+async def test_an_older_read_does_not_replace_a_newer_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, fake = _client(monkeypatch, {"lookup": "ok"})
+    gate = asyncio.Event()
+
+    async def execute(operation: str, argument: Any, config: Any) -> Any:
+        if fake.calls:
+            return await fake.execute(operation, argument, config)
+        fake.calls.append((operation, argument))
+        await gate.wait()
+        return {"tools": []}
+
+    monkeypatch.setattr(client, "_execute", execute)
+    older = asyncio.create_task(client.list_tools())
+    await asyncio.sleep(0)
+    assert not (await client.call_tool("lookup")).is_error
+    gate.set()
+    assert await older == []
+    assert [tool.name for tool in await client.list_tools()] == ["lookup", "slow"]
 
 
 async def test_call_tool_does_not_run_an_operation_that_is_not_listed(

@@ -1,5 +1,6 @@
 """Last successful tool list of an upstream."""
 
+import asyncio
 import random
 import time
 from typing import Any
@@ -13,6 +14,12 @@ from ._mcp_client import InvalidToolListError, list_tools
 # seconds, after a failed discovery.
 _MIN_DISCOVERY_BACKOFF = 1.0
 _MAX_DISCOVERY_BACKOFF = 60.0
+# Limits one discovery, in seconds.
+_DISCOVERY_TIMEOUT = 30.0
+# Limits how long list_tools waits for a discovery, in seconds, when there is a last
+# successful list to serve. It is shorter than the deadline of a Nexus request,
+# which is about 10 seconds.
+_DISCOVERY_WAIT = 5.0
 
 
 class ToolListUnavailableError(Exception):
@@ -60,53 +67,98 @@ class ToolCache:
         # True when the last discovery got an invalid tool list. A retry gets
         # the same list until the upstream changes.
         self._invalid = False
+        # The last discovery. Concurrent callers wait for the same one.
+        self._discovery: asyncio.Task[None] | None = None
 
-    async def refresh(self) -> bool:
-        """Read all tool-list pages of the upstream.
+    async def refresh(self, wait: float | None = None) -> bool:
+        """Wait for a discovery, which replaces the tool list when it succeeds.
 
-        It replaces the tool list only when discovery succeeds, and then
-        returns True. After a failure, it backs off with jitter, and calls
-        during the backoff return False without discovery. The caller sets the deadline. Concurrent callers run
-        their own discovery, and the last one to finish sets the tool list.
+        Concurrent callers share one discovery. It continues when a caller is
+        cancelled, because other callers can wait for it. After a failure, it
+        backs off with jitter, and calls during the backoff return without
+        discovery.
+
+        Args:
+            wait: How long to wait for the discovery, in seconds. None means no
+                limit.
+
+        Returns:
+            True if a discovery that this call started succeeded. A discovery
+            that was already running can miss a tool that is new upstream, so
+            it does not count.
+
+        Raises:
+            TimeoutError: If the discovery takes longer than wait. The discovery
+                continues.
         """
-        # TODO(long-nt-tran): share 1 list_tools call across callers, like Go's
-        # singleflight. Need to be careful which calls we can optimize away and
-        # which we always wanna reach upstream for.
         if time.monotonic() < self._next_discovery_at:
             return False
+        discovery = self._discovery
+        started = (
+            discovery is None
+            or discovery.done()
+            # Workers on different event loops can share the plugin. A task
+            # cannot be awaited from another loop.
+            or discovery.get_loop() is not asyncio.get_running_loop()
+        )
+        if discovery is None or started:
+            discovery = self._discovery = asyncio.create_task(self._discover())
+            # Read the exception, so asyncio does not log it when no caller
+            # waits. Upstream errors can hold credentials.
+            discovery.add_done_callback(lambda t: t.cancelled() or t.exception())
+        # Unlike await on the task, wait does not cancel it with the caller.
+        done, _ = await asyncio.wait([discovery], timeout=wait)
+        if not done:
+            nexus.logger.warning(
+                "The discovery of upstream MCP tools for service %s is slow; using the last successful tool list",
+                self.upstream.service,
+            )
+            raise TimeoutError
+        discovery.result()
+        return started
+
+    async def _discover(self) -> None:
+        """Read all tool-list pages of the upstream.
+
+        It replaces the tool list, or sets the backoff when it fails. It logs its
+        own failure, because it can fail after all callers stopped waiting.
+        """
         try:
-            tools = await list_tools(self.upstream)
+            async with asyncio.timeout(_DISCOVERY_TIMEOUT):
+                tools = await list_tools(self.upstream)
         except Exception as err:
             self._invalid = isinstance(err, InvalidToolListError)
             self._backoff, wait = _next_backoff(self._backoff)
             self._next_discovery_at = time.monotonic() + wait
-            raise
-        self.tools = tools
-        self._invalid = False
-        self._next_discovery_at = self._backoff = 0.0
-        return True
-
-    async def refresh_and_log(self) -> bool:
-        """Run refresh and log a failure. Return True if discovery succeeded.
-
-        The log leaves out the error message, because upstream errors can hold
-        credentials and private URLs. The log has the error type.
-        """
-        try:
-            return await self.refresh()
-        # Any upstream error keeps the last successful tool list.
-        except Exception as err:  # noqa: BLE001
-            # The Temporal Nexus logger adds the service and operation to the
-            # log.
+            # The Temporal Nexus logger adds the service and operation to the log.
+            # The log leaves out the error message, because upstream errors can
+            # hold credentials and private URLs. The log has the error type.
             nexus.logger.warning(
                 "Could not discover upstream MCP tools for service %s: %s; using the last successful tool list",
                 self.upstream.service,
                 type(err).__name__,
             )
+            raise
+        self.tools = tools
+        self._invalid = False
+        self._next_discovery_at = self._backoff = 0.0
+
+    async def try_refresh(self, wait: float | None = None) -> bool:
+        """Run refresh and ignore a failure, which refresh and _discover log.
+
+        Returns:
+            The result of refresh, or False after a failure.
+        """
+        try:
+            return await self.refresh(wait)
+        # Any upstream error keeps the last successful tool list.
+        except Exception:  # noqa: BLE001
             return False
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """Run discovery and return the last successful tool list.
+
+        If there is a list, it waits for the discovery up to _DISCOVERY_WAIT.
 
         Raises:
             ToolListInvalidError: If discovery never succeeded, and the last
@@ -114,29 +166,31 @@ class ToolCache:
             ToolListUnavailableError: If discovery never succeeded for another
                 reason.
         """
-        await self.refresh_and_log()
+        await self.try_refresh(None if self.tools is None else _DISCOVERY_WAIT)
         return list(self._discovered().values())
 
     async def find_tool(self, name: str) -> dict[str, Any]:
         """Return the named tool.
 
         A cache hit makes no upstream call. A cache miss refreshes the cache
-        once. Only the tool list of a successful refresh shows that the
+        once. Only a discovery that started after this call shows that the
         upstream has no such tool. An older list can miss a tool that is new
-        upstream, so a name that is not in it is unavailable, not unknown.
+        upstream, so a name that is not in it is unavailable, not unknown. The
+        caller can retry.
 
         Raises:
             ToolListInvalidError: If discovery never succeeded, and the last
                 discovery got an invalid tool list.
             ToolListUnavailableError: If discovery never succeeded for another
-                reason, or the refresh failed or was skipped and the last
-                successful tool list does not have the tool.
+                reason, or the refresh failed, was skipped, or joined a running
+                discovery and the last successful tool list does not have the
+                tool.
             ToolNotFoundError: If the tool list of the refresh does not have
                 the tool.
         """
         if self.tools is not None and name in self.tools:
             return self.tools[name]
-        discovered = await self.refresh_and_log()
+        discovered = await self.try_refresh()
         tools = self._discovered()
         if name in tools:
             return tools[name]

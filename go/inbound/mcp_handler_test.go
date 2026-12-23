@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -25,7 +26,8 @@ import (
 // fakeClient runs Nexus operations in memory.
 //   - list_tools returns the tool list of the service: its entry in
 //     toolLists, or toolList. With blockToolList, or when the entry is
-//     blockedList, it runs until the read context ends.
+//     blockedList, it runs until the read context ends. It returns the list
+//     of the time that the read starts, after listDelay.
 //   - "slow" runs until the read context ends.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
@@ -38,10 +40,12 @@ type fakeClient struct {
 	toolList      string
 	toolLists     map[string]string
 	blockToolList bool
+	listDelay     time.Duration
 	results       map[string]string
 	readError     error
 	starts        []client.StartNexusOperationOptions
 	inputs        []any
+	startContexts []context.Context
 	cancelled     []string
 	operations    map[string]*fakeHandle
 
@@ -98,12 +102,13 @@ type fakeNexusClient struct {
 	options client.NexusClientOptions
 }
 
-func (n *fakeNexusClient) ExecuteOperation(_ context.Context, operation, input any, options client.StartNexusOperationOptions) (client.NexusOperationHandle, error) {
+func (n *fakeNexusClient) ExecuteOperation(ctx context.Context, operation, input any, options client.StartNexusOperationOptions) (client.NexusOperationHandle, error) {
 	c := n.parent
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.starts = append(c.starts, options)
 	c.inputs = append(c.inputs, input)
+	c.startContexts = append(c.startContexts, ctx)
 	if operation == "bad_start" {
 		return nil, errors.New("start rejected")
 	}
@@ -131,7 +136,7 @@ func (h *fakeHandle) GetID() string { return h.id }
 func (h *fakeHandle) Get(ctx context.Context, out any) error {
 	c := h.parent
 	c.mu.Lock()
-	readError, toolList, blockToolList := c.readError, c.toolList, c.blockToolList
+	readError, toolList, blockToolList, listDelay := c.readError, c.toolList, c.blockToolList, c.listDelay
 	if list, ok := c.toolLists[h.route.Service]; ok {
 		toolList = list
 	}
@@ -144,6 +149,7 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 		<-ctx.Done()
 		return ctx.Err()
 	case h.operation == "list_tools":
+		time.Sleep(listDelay)
 		return json.Unmarshal([]byte(toolList), out)
 	case h.operation == "slow":
 		<-ctx.Done()
@@ -209,6 +215,9 @@ func newConnector(c *fakeClient, opts Options) *connector {
 	}
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
+	}
+	if opts.ToolListTTL == 0 {
+		opts.ToolListTTL = defaultToolListTTL
 	}
 	opts.Client = c
 	connector, err := buildConnector(&opts)
@@ -348,7 +357,7 @@ func TestCancelledCallCancelsOperation(t *testing.T) {
 	require.Equal(t, fake.starts[1].ID, fake.cancelled[0])
 }
 
-func TestListToolsKeepsOutputSchemaAndDisablesCaching(t *testing.T) {
+func TestListToolsKeepsOutputSchema(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeClient()
@@ -357,7 +366,6 @@ func TestListToolsKeepsOutputSchemaAndDisablesCaching(t *testing.T) {
 	result, err := c.listTools(t.Context(), testPrefix)
 	require.NoError(t, err)
 	require.NotNil(t, result.Tools[0].OutputSchema)
-	require.Zero(t, result.TTLMs)
 	require.Equal(t, "private", result.CacheScope)
 	// The connector creates one Nexus client and uses it for every call.
 	require.Equal(t, []client.NexusClientOptions{{Endpoint: "ep-a", Service: "svc-a"}}, fake.nexusClients)
@@ -390,21 +398,21 @@ func TestListToolsErrors(t *testing.T) {
 		name, message string
 		change        func(*fakeClient)
 	}{
-		{"timeout", "check that the handler Worker runs", func(f *fakeClient) { f.blockToolList = true }},
+		{"timeout", "did not complete in 30s; check that the handler Worker runs", func(f *fakeClient) { f.blockToolList = true }},
 		{"failure", "list tools failed", func(f *fakeClient) { f.readError = temporal.NewApplicationError("list tools failed", "Error") }},
 		{"read error", "read unavailable", func(f *fakeClient) { f.readError = serviceerror.NewUnavailable("read unavailable") }},
 	} {
-		fake := newFakeClient()
-		test.change(fake)
-		// The caller deadline ends the blocked read before listToolsTimeout.
-		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		_, err := newConnector(fake, Options{}).listTools(ctx, testPrefix)
-		cancel()
-		var rpcErr *jsonrpc.Error
-		require.ErrorAs(t, err, &rpcErr, test.name)
-		require.EqualValues(t, jsonrpc.CodeInternalError, rpcErr.Code, test.name)
-		require.Contains(t, rpcErr.Message, `list tools of service "svc-a"`, test.name)
-		require.Contains(t, rpcErr.Message, test.message, test.name)
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				fake := newFakeClient()
+				test.change(fake)
+				_, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix)
+				requireRPCError(t, err, jsonrpc.CodeInternalError, `list tools of service "svc-a"`)
+				requireRPCError(t, err, jsonrpc.CodeInternalError, test.message)
+			})
+		})
 	}
 }
 
@@ -492,5 +500,6 @@ func TestServerOverMCPClient(t *testing.T) {
 	requireRPCError(t, err, jsonrpc.CodeInvalidParams, `unknown tool "missing"`)
 
 	// The in-memory transport has no HTTP header, so the transport is stdio.
-	require.True(t, strings.HasPrefix(fake.starts[0].ID, "mcp-inbound-stdio-"))
+	require.Equal(t, []string{"list_tools", "lookup", "fails", "list_tools"}, fake.startedOperations())
+	require.True(t, strings.HasPrefix(fake.starts[1].ID, "mcp-inbound-stdio-"))
 }

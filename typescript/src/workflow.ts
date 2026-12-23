@@ -70,6 +70,12 @@ export interface NexusMCPClientOptions {
   endpoint: string;
   /** The options for every Nexus operation of the client. */
   nexusOperationOptions?: NexusOperationOptions;
+  /**
+   * Whether `listTools` returns the cached list. Defaults to `true`. If `false`,
+   * each `listTools` runs the operation. `callTool` checks names against the last
+   * list in both cases.
+   */
+  cacheToolsList?: boolean;
 }
 
 /** A service definition with any operation name. Tool names come from list_tools at run time. */
@@ -88,14 +94,28 @@ type AnyService = nexus.ServiceDefinition<Record<string, nexus.OperationDefiniti
  * sets `scheduleToCloseTimeout` or `startToCloseTimeout`, the operation gets a
  * one-minute `scheduleToCloseTimeout`.
  *
+ * By default, the client caches the tool list in Workflow state until
+ * `invalidateToolsCache`. The cache has no time limit.
+ *
  * Use one client per Workflow execution. Do not share it across Workflows.
  */
 export class NexusMCPClient {
   private readonly service: string;
   private readonly nexus: NexusServiceClient<AnyService>;
   private readonly operationOptions: NexusOperationOptions;
-  /** The names in the last tool list. Undefined until listTools succeeds. */
-  private toolNames: ReadonlySet<string> | undefined;
+  private readonly cacheToolsList: boolean;
+  /**
+   * The last tool list, by name. Undefined until a list_tools operation succeeds,
+   * and after invalidateToolsCache.
+   */
+  private tools: ReadonlyMap<string, Tool> | undefined;
+  /** Number of the last list_tools read that started. */
+  private lastRead = 0;
+  /**
+   * The cache does not take the result of this read or an older one. It is the read
+   * that filled the cache, or the last read before an invalidation.
+   */
+  private cachedRead = 0;
 
   /**
    * @throws TypeError if service or endpoint is empty, or if
@@ -108,6 +128,7 @@ export class NexusMCPClient {
     checkOptions(options.nexusOperationOptions);
     this.service = options.service;
     this.operationOptions = { ...options.nexusOperationOptions };
+    this.cacheToolsList = options.cacheToolsList ?? true;
     // createNexusServiceClient only stores the service and endpoint. It does not
     // need the Workflow runtime, so the constructor can run outside a Workflow.
     const service: AnyService = { name: options.service, operations: {} };
@@ -115,10 +136,11 @@ export class NexusMCPClient {
   }
 
   /**
-   * List the tools of the Nexus service.
+   * List the tools of the Nexus service. A change to the returned tools does not
+   * change the cache.
    *
    * @param options The options for this operation. They override the client
-   *   options key by key.
+   *   options key by key. They have no effect when the list comes from the cache.
    * @throws TypeError if `options` has an unknown key.
    * @throws ApplicationFailure if the service returns an invalid tool list, a tool
    *   without a name, a reserved tool name, or the same tool name more than once.
@@ -127,7 +149,23 @@ export class NexusMCPClient {
    */
   async listTools(options?: NexusOperationOptions): Promise<Tool[]> {
     const operationOptions = this.mergeOptions(options);
-    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null, operationOptions));
+    const cached = this.cacheToolsList ? this.tools : undefined;
+    const tools = cached ?? (await this.readTools(operationOptions));
+    // The tools are JSON from a Nexus payload, so a JSON round trip copies them.
+    // The Workflow sandbox has no structuredClone.
+    return JSON.parse(JSON.stringify([...tools.values()])) as Tool[];
+  }
+
+  /** Clear the cached tool list. The next call lists the tools again. */
+  invalidateToolsCache(): void {
+    this.tools = undefined;
+    this.cachedRead = this.lastRead;
+  }
+
+  /** Run list_tools, check the result, and cache it. Return the tools by name. */
+  private async readTools(options: NexusOperationOptions): Promise<ReadonlyMap<string, Tool>> {
+    const read = ++this.lastRead;
+    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null, options));
     if (!parsed.success) {
       throw ApplicationFailure.nonRetryable(
         `Service "${this.service}" returned an invalid tool list: ${parsed.error.message}`,
@@ -135,9 +173,8 @@ export class NexusMCPClient {
     }
     // ToolListSchema is looser than the SDK Tool type. It checks the fields that
     // callers read.
-    const tools = parsed.data.tools as Tool[];
-    const names = new Set<string>();
-    for (const tool of tools) {
+    const tools = new Map<string, Tool>();
+    for (const tool of parsed.data.tools as Tool[]) {
       if (!tool.name.trim()) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned a tool without a name`);
       }
@@ -146,12 +183,15 @@ export class NexusMCPClient {
           `Service "${this.service}" returned the reserved tool name "${tool.name}"`,
         );
       }
-      if (names.has(tool.name)) {
+      if (tools.has(tool.name)) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned tool "${tool.name}" more than once`);
       }
-      names.add(tool.name);
+      tools.set(tool.name, tool);
     }
-    this.toolNames = names;
+    if (read > this.cachedRead) {
+      this.tools = tools;
+      this.cachedRead = read;
+    }
     return tools;
   }
 
@@ -200,11 +240,11 @@ export class NexusMCPClient {
 
   /** Report whether list_tools returns name. Refresh the list on a miss. */
   private async isListed(name: string): Promise<boolean> {
-    if (this.toolNames?.has(name)) {
+    if (this.tools?.has(name)) {
       return true;
     }
-    // Check the list that this call read. A parallel call can replace toolNames.
-    return (await this.listTools()).some((tool) => tool.name === name);
+    // Check the list that this call read. A parallel call can replace the cache.
+    return (await this.readTools(this.mergeOptions(undefined))).has(name);
   }
 
   /** Return the client options with override applied, plus the default timeout. */

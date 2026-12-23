@@ -81,7 +81,7 @@ Subprocess fixtures:
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
 | `operation_options_test.go` | `TestNexusOperationOptions`, `TestNexusOperationTimeout` | `python`, `typescript` × Go handler | Operation timeouts in the caller history. A timeout gives a tool error. |
 | `outbound_test.go` | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestOutboundInvalidToolList` | Each caller × each proxy | Result, tool error, JSON-RPC error, unknown tool. HTTP 401 and 503, and invalid tool lists, fail with no retries. |
-| | `TestOutboundToolNewUpstream` | `go-mcp` × each proxy | A tool added upstream after the proxy cached the list. |
+| | `TestOutboundToolNewUpstream` | `go-mcp` × each proxy | A tool added upstream after the connector cached the list. |
 | `multiple_services_test.go` | `TestMultipleServices…`, `TestServesNameThatBreaksMCPRules`, `TestPrefixMakesReservedName`, `TestServiceNameThatCanStartToolNames`, `TestListCancelledWithUncomparableCause` | `go-mcp` × one connector with more than one service | Merged tool list, invalid list, tool names, prefixes, service name checks, a cancelled `tools/list`. |
 
 ## Fixtures

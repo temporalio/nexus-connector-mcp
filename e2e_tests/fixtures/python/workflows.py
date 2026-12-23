@@ -108,6 +108,8 @@ class CallerWorkflow:
             input.arguments,
             nexus_operation_config=_config(input.call_options),
         )
+        # The client caches the list, so this starts no operation.
+        await client.list_tools()
         return {
             "tools": tools,
             "result": result.model_dump(mode="json", by_alias=True, exclude_none=True),

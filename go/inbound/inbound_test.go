@@ -57,6 +57,7 @@ func TestNewServerValidatesOptions(t *testing.T) {
 			o.Services = []inbound.Service{{Name: "tools", Endpoint: "a"}, {Name: "tools", Endpoint: "b"}}
 		}},
 		{"return task after", "ReturnTaskAfter", func(o *inbound.Options) { o.ReturnTaskAfter = -time.Second }},
+		{"tool list TTL", "ToolListTTL", func(o *inbound.Options) { o.ToolListTTL = -time.Second }},
 		{"connector name", "ConnectorName", func(o *inbound.Options) { o.ConnectorName = string(make([]byte, 65)) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -73,6 +74,14 @@ func TestNewServerValidatesOptions(t *testing.T) {
 	for _, wait := range []time.Duration{0, time.Second, inbound.NeverReturnTask} {
 		opts := valid
 		opts.ReturnTaskAfter = wait
+		server, err := inbound.NewServer(opts)
+		require.NoError(t, err)
+		require.NotNil(t, server)
+	}
+
+	for _, ttl := range []time.Duration{0, time.Second, inbound.NeverCacheTools} {
+		opts := valid
+		opts.ToolListTTL = ttl
 		server, err := inbound.NewServer(opts)
 		require.NoError(t, err)
 		require.NotNil(t, server)
