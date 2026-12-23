@@ -133,6 +133,12 @@ func (c *connector) getTask(ctx context.Context, id string, caps *mcp.ClientCapa
 		// completes. tools/call without a task returns the same result.
 		out.Task = mcpwire.NewTask(id, mcpwire.TaskCompleted, created, updated)
 		out.Result = toCallToolResult(result)
+		if out.Result.NeedsInput() {
+			// The upstream of an outbound proxy asks for input. The answer
+			// needs a new operation, and the task ID names the closed one.
+			out.Status, out.Result = mcpwire.TaskFailed, nil
+			out.Error = &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "the upstream MCP server asked for input after the connector returned a task"}
+		}
 	case opCancelled:
 		out.Task = mcpwire.NewTask(id, mcpwire.TaskCancelled, created, updated)
 	case opTimedOut:
@@ -173,16 +179,9 @@ func (c *connector) updateTask(ctx context.Context, p *mcpwire.UpdateTaskParams)
 // provide_input operation. provide_input itself ignores keys that are not
 // pending.
 func (c *connector) provideInput(ctx context.Context, state opState, responses mcp.InputResponseMap) error {
-	answers := map[string]*mcp.ElicitResult{}
-	for key, response := range responses {
-		answer, ok := response.(*mcp.ElicitResult)
-		if !ok {
-			continue
-		}
-		if !slices.Contains([]string{"accept", "decline", "cancel"}, answer.Action) {
-			return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("input response %q has the unknown action %q", key, answer.Action)}
-		}
-		answers[key] = answer
+	answers, err := elicitResults(responses)
+	if err != nil {
+		return err
 	}
 	if len(answers) == 0 || state.status != opRunning || state.run == nil {
 		return nil
@@ -191,12 +190,29 @@ func (c *connector) provideInput(ctx context.Context, state opState, responses m
 	if r == nil {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("the connector has no route to service %q at endpoint %q", state.service, state.endpoint)}
 	}
-	_, err := c.runInputOperation(ctx, r, wire.ProvideInputOperation, wire.ProvideInput{WorkflowRun: *state.run, InputResponses: answers}, provideInputTimeout)
+	_, err = c.runInputOperation(ctx, r, wire.ProvideInputOperation, wire.ProvideInput{WorkflowRun: *state.run, InputResponses: answers}, provideInputTimeout)
 	if isHandlerNotFound(err) {
 		c.opts.Logger.DebugContext(ctx, "the handler has no provide_input operation, or the Workflow run is closed", "workflow_id", state.run.WorkflowID, "error", err)
 		return nil
 	}
 	return err
+}
+
+// elicitResults returns the elicitation results in responses. It returns an
+// error for a result with an unknown action.
+func elicitResults(responses mcp.InputResponseMap) (map[string]*mcp.ElicitResult, error) {
+	answers := map[string]*mcp.ElicitResult{}
+	for key, response := range responses {
+		answer, ok := response.(*mcp.ElicitResult)
+		if !ok {
+			continue
+		}
+		if !slices.Contains([]string{"accept", "decline", "cancel"}, answer.Action) {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("input response %q has the unknown action %q", key, answer.Action)}
+		}
+		answers[key] = answer
+	}
+	return answers, nil
 }
 
 // isHandlerNotFound reports whether err is a NOT_FOUND failure of a Nexus

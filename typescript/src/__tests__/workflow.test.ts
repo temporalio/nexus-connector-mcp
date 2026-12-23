@@ -93,6 +93,15 @@ test('an invalid MCP result becomes a tool error', async (t) => {
   t.regex((result.content[0] as { text: string }).text, /^invalid operation result:/);
 });
 
+test('an input request becomes a tool error', async (t) => {
+  const { client } = fakeClient({
+    lookup: { content: [], resultType: 'input_required', requestState: 's1', _meta: MCP_FORMAT },
+  });
+  const result = await client.callTool('lookup');
+  t.true(result.isError);
+  t.regex((result.content[0] as { text: string }).text, /asked for input/);
+});
+
 test('a binary result becomes a tool error', async (t) => {
   // The default data converter decodes a binary/plain payload to a Uint8Array.
   const value: unknown = defaultPayloadConverter.fromPayload(

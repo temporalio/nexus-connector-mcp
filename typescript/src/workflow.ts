@@ -236,6 +236,10 @@ function toCallToolResult(value: unknown): CallToolResult {
   if (isPlainObject(value)) {
     const meta = value['_meta'];
     if (isPlainObject(meta) && meta[RESULT_FORMAT_KEY] === RESULT_FORMAT_MCP) {
+      // The upstream of an outbound proxy asks for input. This client cannot answer.
+      if (value['resultType'] === 'input_required') {
+        return errorResult('the tool asked for input, which NexusMCPClient does not support');
+      }
       // The inbound connector also turns an invalid result into a tool error.
       const parsed = CallToolResultSchema.safeParse(withoutResultFormat(value, meta));
       return parsed.success ? parsed.data : errorResult(`invalid operation result: ${parsed.error.message}`);

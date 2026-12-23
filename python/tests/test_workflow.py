@@ -93,6 +93,22 @@ async def test_invalid_mcp_result_becomes_tool_error(
     assert result.content[0].text.startswith("invalid operation result:")
 
 
+async def test_input_request_becomes_tool_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = {
+        "content": [],
+        "resultType": "input_required",
+        "requestState": "s1",
+        "_meta": _MCP_FORMAT,
+    }
+    client, _ = _client(monkeypatch, {"lookup": question})
+    result = await client.call_tool("lookup")
+    assert result.is_error is True
+    assert isinstance(result.content[0], types.TextContent)
+    assert "asked for input" in result.content[0].text
+
+
 async def test_binary_result_becomes_tool_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -11,7 +11,12 @@ from mcp import Client
 
 from stdin import exit_on_stdin_close
 from temporalio.client import Client as TemporalClient
-from temporalio.nexusmcp.outbound import MCPProxyPlugin, Options, Upstream
+from temporalio.nexusmcp.outbound import (
+    MCPProxyPlugin,
+    Options,
+    Upstream,
+    forward_elicitation,
+)
 from temporalio.worker import Worker
 
 
@@ -30,7 +35,10 @@ async def main() -> None:
         options=Options(
             upstreams=[
                 Upstream(
-                    service=args.service, client_factory=lambda: Client(args.upstream)
+                    service=args.service,
+                    client_factory=lambda: Client(
+                        args.upstream, elicitation_callback=forward_elicitation
+                    ),
                 )
             ]
         )

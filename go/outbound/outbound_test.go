@@ -823,7 +823,7 @@ func TestCallActivitySendsEmptyContentArray(t *testing.T) {
 	upstream := &fakeUpstream{call: func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 		return &mcp.CallToolResult{}, nil
 	}}
-	result, err := callTool(t.Context(), prepared(t, Upstream{ClientFactory: upstream.factory(t)}), "empty", nil)
+	result, err := callTool(t.Context(), prepared(t, Upstream{ClientFactory: upstream.factory(t)}), callToolInput{Tool: "empty"})
 	require.NoError(t, err)
 	require.JSONEq(t, `[]`, string(result["content"]))
 	var meta map[string]any
@@ -834,14 +834,55 @@ func TestCallActivitySendsEmptyContentArray(t *testing.T) {
 func TestCallActivityRejectsIncompleteResults(t *testing.T) {
 	t.Parallel()
 
-	for _, kind := range []string{"input_required", "task"} {
-		var incomplete mcp.CallToolResult
-		require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"content":[],"resultType":%q}`, kind), &incomplete))
-		upstream := &fakeUpstream{call: func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) { return &incomplete, nil }}
-		_, err := callTool(t.Context(), prepared(t, Upstream{ClientFactory: upstream.factory(t)}), "incomplete", nil)
-		require.ErrorIs(t, err, errProtocol, kind)
-		require.Equal(t, failureProtocol, defaultClassification(err).Type)
-	}
+	var incomplete mcp.CallToolResult
+	require.NoError(t, json.Unmarshal([]byte(`{"content":[],"resultType":"task"}`), &incomplete))
+	upstream := &fakeUpstream{call: func(context.Context, *mcp.CallToolParams) (*mcp.CallToolResult, error) { return &incomplete, nil }}
+	_, err := callTool(t.Context(), prepared(t, Upstream{ClientFactory: upstream.factory(t)}), callToolInput{Tool: "incomplete"})
+	require.ErrorIs(t, err, errProtocol)
+	require.Equal(t, failureProtocol, defaultClassification(err).Type)
+}
+
+func TestCallActivityReturnsInputRequests(t *testing.T) {
+	t.Parallel()
+
+	var question mcp.CallToolResult
+	require.NoError(t, json.Unmarshal([]byte(`{"resultType":"input_required","requestState":"s2","inputRequests":{"q2":{"method":"elicitation/create","params":{"message":"city?"}}}}`), &question))
+	var sent *mcp.CallToolParams
+	upstream := &fakeUpstream{call: func(_ context.Context, p *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+		sent = p
+		return &question, nil
+	}}
+	// The user accepts the form without a value.
+	answer := wire.ElicitResult{ElicitResult: &mcp.ElicitResult{Action: "accept", Content: map[string]any{}}}
+	fields, err := runActivity(t, prepared(t, Upstream{ClientFactory: upstream.factory(t)}), callToolInput{
+		Tool:  "ask",
+		Retry: &wire.Retry{RequestState: "s1", InputResponses: map[string]wire.ElicitResult{"q1": answer}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "s1", sent.RequestState)
+	responses, err := json.Marshal(sent.InputResponses)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"q1":{"action":"accept","content":{}}}`, string(responses))
+	require.JSONEq(t, `"input_required"`, string(fields["resultType"]))
+	require.JSONEq(t, `"s2"`, string(fields["requestState"]))
+	require.Contains(t, string(fields["inputRequests"]), "city?")
+	require.JSONEq(t, `{"io.temporal/resultFormat":"mcp"}`, string(fields["_meta"]))
+}
+
+func TestRetryIsNotAnUpstreamArgument(t *testing.T) {
+	t.Parallel()
+
+	_, u := newWeatherUpstream(t)
+	retry := &wire.Retry{RequestState: "s1", InputResponses: map[string]wire.ElicitResult{"q1": {ElicitResult: &mcp.ElicitResult{Action: "decline"}}}}
+	calls, _, err := runToolCall(t, u, newToolCache(u), "a", map[string]any{"x": 1, wire.RetryKey: retry})
+	require.NoError(t, err)
+	require.Len(t, calls, 1)
+	require.JSONEq(t, `{"x":1}`, string(calls[0].input.Arguments))
+	require.Equal(t, retry, calls[0].input.Retry)
+
+	calls, _, err = runToolCall(t, u, newToolCache(u), "a", map[string]any{wire.RetryKey: "s1"})
+	requireHandlerError(t, err, nexus.HandlerErrorTypeBadRequest)
+	require.Empty(t, calls)
 }
 
 func TestCallActivityFailuresHoldOnlyTheType(t *testing.T) {

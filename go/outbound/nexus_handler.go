@@ -141,6 +141,17 @@ func startTool(ctx context.Context, u *Upstream, c *toolCache, activityName stri
 	if object == nil {
 		arguments = json.RawMessage(`{}`)
 	}
+	call := callToolInput{Tool: name, Arguments: arguments}
+	if raw, ok := object[wire.RetryKey]; ok {
+		delete(object, wire.RetryKey)
+		var err error
+		if call.Arguments, err = json.Marshal(object); err == nil {
+			err = json.Unmarshal(raw, &call.Retry)
+		}
+		if err != nil {
+			return none, nexus.NewHandlerErrorf(nexus.HandlerErrorTypeBadRequest, "invalid %s", wire.RetryKey)
+		}
+	}
 
 	info := nexus.ExtractHandlerInfo(ctx)
 	id := activityID(temporalnexus.GetOperationInfo(ctx).Endpoint, info.Service, info.Operation, opts.RequestID)
@@ -168,7 +179,7 @@ func startTool(ctx context.Context, u *Upstream, c *toolCache, activityName stri
 		annotations = tool.Annotations
 	}
 	options := u.activityOptionsFor(name, annotations, id)
-	result, err := temporalnexus.StartUntypedActivity[any](ctx, nc, options, activityName, callToolInput{Tool: name, Arguments: arguments})
+	result, err := temporalnexus.StartUntypedActivity[any](ctx, nc, options, activityName, call)
 	if _, ok := errors.AsType[*serviceerror.ActivityExecutionAlreadyStarted](err); ok {
 		// A retried start of an Activity that already closed. Return its
 		// outcome.
@@ -284,6 +295,8 @@ func activityName(service string) string {
 type callToolInput struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
+	// Retry is set when the call answers input requests of the upstream.
+	Retry *wire.Retry `json:"retry,omitempty"`
 }
 
 // callToolActivity returns the call Activity of an upstream. It calls the
@@ -293,7 +306,7 @@ func callToolActivity(u *Upstream) func(context.Context, callToolInput) (map[str
 	return func(ctx context.Context, call callToolInput) (map[string]json.RawMessage, error) {
 		stop := startHeartbeats(ctx)
 		defer stop()
-		result, err := callTool(ctx, u, call.Tool, call.Arguments)
+		result, err := callTool(ctx, u, call)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

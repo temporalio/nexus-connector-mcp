@@ -365,17 +365,31 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 		if args == nil {
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object, not null"}
 		}
+		// The proxy would send the retry of the client to the upstream. The
+		// upstream sees all callers as one client, so only this connector can
+		// check that the request state belongs to the caller.
+		if _, ok := args[wire.RetryKey]; ok {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("the argument %q is reserved", wire.RetryKey)}
+		}
 	}
 	r, operation, err := c.resolveTool(ctx, prefix, req.Params.Name)
 	if err != nil {
 		return nil, err
 	}
+	start := func(retry *wire.Retry) (client.NexusOperationHandle, error) {
+		input := args
+		if retry != nil {
+			input = maps.Clone(args)
+			input[wire.RetryKey] = retry
+		}
+		return r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, input, 0)
+	}
 	var h client.NexusOperationHandle
 	if req.Params.RequestState != "" {
-		if h, err = c.resumeTool(ctx, r, operation, req.Params); err != nil {
+		if h, err = c.resumeTool(ctx, r, operation, req.Params, start); err != nil {
 			return nil, err
 		}
-	} else if h, err = r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, args, 0); err != nil {
+	} else if h, err = start(nil); err != nil {
 		return mcpwire.Error(err.Error()), nil
 	}
 
@@ -387,30 +401,54 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 	}
 	var out outcome
 	var requests mcp.InputRequestMap
-	switch {
-	case tasks:
-		// If the tool asks for input, tasks/get returns the requests.
-		out, err = wait(ctx, h, c.opts.ReturnTaskAfter)
-	case usesInputRequired(req):
-		out, requests, err = c.waitOrAsk(ctx, h)
-	default:
-		out, err = c.waitAndElicit(ctx, h, req)
+	for rounds := 1; ; rounds++ {
+		switch {
+		case tasks:
+			// If the tool asks for input, tasks/get returns the requests.
+			out, err = wait(ctx, h, c.opts.ReturnTaskAfter)
+		case usesInputRequired(req):
+			out, requests, err = c.waitOrAsk(ctx, h)
+		default:
+			out, err = c.waitAndElicit(ctx, h, req)
+		}
+		if ctx.Err() != nil {
+			c.cancelCall(ctx, h, "cancelled by MCP client")
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, rpcError(err)
+		}
+		if len(requests) > 0 {
+			return c.inputRequired(ctx, h, req.ClientCapabilities(), requests)
+		}
+		if out.running {
+			// The operation keeps running. The client reads it with tasks/get.
+			return mcpwire.NewCreateTaskResult(h.GetID()), nil
+		}
+		result := toCallToolResult(out)
+		if !result.NeedsInput() {
+			return result, nil
+		}
+		// The upstream of an outbound proxy asks for input. The operation is
+		// closed, so there is nothing to cancel.
+		if err := mcpwire.CheckInputRequests(req.ClientCapabilities(), result.InputRequests); err != nil {
+			return nil, err
+		}
+		if tasks || usesInputRequired(req) {
+			result.RequestState = h.GetID()
+			return result, nil
+		}
+		if rounds > maxInputRounds {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the tool asked for input more than %d times", maxInputRounds)}
+		}
+		retry, err := answerUpstream(ctx, req.Session, result)
+		if err != nil {
+			return nil, rpcError(err)
+		}
+		if h, err = start(retry); err != nil {
+			return nil, rpcError(err)
+		}
 	}
-	if ctx.Err() != nil {
-		c.cancelCall(ctx, h, "cancelled by MCP client")
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, rpcError(err)
-	}
-	if len(requests) > 0 {
-		return c.inputRequired(ctx, h, req.ClientCapabilities(), requests)
-	}
-	if out.running {
-		// The operation keeps running. The client reads it with tasks/get.
-		return mcpwire.NewCreateTaskResult(h.GetID()), nil
-	}
-	return toCallToolResult(out), nil
 }
 
 // cancelCall cancels the operation of a tools/call that ends without its

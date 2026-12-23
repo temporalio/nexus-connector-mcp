@@ -95,7 +95,7 @@ func main() {
 | MCP method | Nexus |
 | --- | --- |
 | `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
-| `tools/call` | Starts the operation of the tool on its service and waits for its result. While a Workflow run of the operation runs, it also runs `get_input_requests`, and `provide_input` to send answers. |
+| `tools/call` | Starts the operation of the tool on its service and waits for its result. While a Workflow run of the operation runs, it also runs `get_input_requests`, and `provide_input` to send answers. After a request of an outbound proxy, the answer starts a new operation of the tool. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. While a Workflow run of the operation runs, it also runs `get_input_requests`. |
 | `tasks/update` | Runs `provide_input` to send answers to the Workflow run. |
 | `tasks/cancel` | Cancels the operation. |
@@ -231,6 +231,12 @@ operations that `nexusmcp.Register` adds. `get_input_requests` can take up to 3 
 `provide_input` up to 10 seconds. During a `tools/call` without a task, the connector reads the
 requests of a Workflow run every 1 to 5 seconds. Each read is a Nexus operation.
 
+A tool of an [outbound proxy](#let-the-upstream-ask-for-input) can also ask for input. Its operation
+closes with the request, so `tasks/get` cannot give the request to the client. If the connector
+already returned a task, the task fails. Set `ReturnTaskAfter` longer than the upstream takes to ask,
+or to `inbound.NeverReturnTask`. `tools/call` then returns `input_required`, also to a client that
+supports tasks.
+
 ### Authentication
 
 Add authentication, TLS, and rate limiting with your own HTTP middleware around the handler.
@@ -297,6 +303,31 @@ The names `list_tools`, `get_input_requests`, and `provide_input`, and names tha
 `__temporal_`, are reserved. If an upstream tool has a reserved name, the proxy rejects the whole tool
 list of that upstream.
 
+### Let the upstream ask for input
+
+Declare elicitation in the MCP client of `ClientFactory`, and turn off its automatic retry:
+
+```go
+client := mcp.NewClient(&mcp.Implementation{Name: "mcp-proxy", Version: "v1"}, &mcp.ClientOptions{
+	Capabilities: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{
+		Form: &mcp.FormElicitationCapabilities{},
+		URL:  &mcp.URLElicitationCapabilities{},
+	}},
+	MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+})
+```
+
+The proxy returns the request of the upstream as the result of the tool call. The Activity completes
+and does not wait for the user. The connector gives the request to the MCP client, and calls the tool
+again with the answer in a new Activity.
+
+- The upstream must use MCP `2026-07-28` or later.
+- The proxy passes on only elicitation. Do not declare sampling or roots in this MCP client.
+- The upstream can ask any caller of the proxy. An MCP client that does not support elicitation gets the
+  error `-32021`.
+- A client with a task cannot answer. See [Ask for input](#ask-for-input).
+- `NexusMCPClient` cannot answer. The call returns a tool error.
+
 ### Upstream options
 
 | Field | Purpose |
@@ -307,7 +338,8 @@ list of that upstream.
 | `ClassifyError` | Overrides the failure classification. |
 
 The proxy calls `ClientFactory` once for each discovery and each Activity attempt. The credentials
-stay in the Worker, because the Activity input holds only the tool name and arguments.
+stay in the Worker. The Activity input holds only the tool name and arguments. After a request of the
+upstream, it also holds the answers of the user and the `requestState` of the upstream.
 
 The OAuth samples connect to an upstream that requires OAuth. The Worker gets tokens with the client
 credentials grant:

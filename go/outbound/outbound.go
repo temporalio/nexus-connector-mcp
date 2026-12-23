@@ -35,6 +35,11 @@ import (
 // attempt, and closes the session after that call. A stdio factory starts one
 // process for each call. Honor ctx during setup. The session must stay open
 // after the setup context ends.
+//
+// To let the upstream ask the caller for input, declare elicitation in
+// [mcp.ClientOptions.Capabilities] and disable
+// [mcp.ClientOptions.MultiRoundTrip]. The proxy then returns the requests of
+// the upstream to the inbound connector. This needs MCP 2026-07-28 or later.
 type ClientFactory func(context.Context) (*mcp.ClientSession, error)
 
 // FailureClassification sets how a failed upstream call is reported to

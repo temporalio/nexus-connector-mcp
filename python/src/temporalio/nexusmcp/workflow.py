@@ -238,6 +238,12 @@ def _to_call_tool_result(value: Any) -> types.CallToolResult:
         structured: dict[str, Any] = dict(value)  # pyright: ignore[reportUnknownArgumentType]
         meta = structured.get("_meta")
         if isinstance(meta, dict) and meta.get(RESULT_FORMAT_KEY) == RESULT_FORMAT_MCP:
+            # The upstream of an outbound proxy asks for input. This client
+            # cannot answer.
+            if structured.get("resultType") == "input_required":
+                return _error_result(
+                    "the tool asked for input, which NexusMCPClient does not support"
+                )
             return types.CallToolResult.model_validate(
                 _without_result_format(structured, meta)  # pyright: ignore[reportUnknownArgumentType]
             )

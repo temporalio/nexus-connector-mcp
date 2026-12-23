@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,6 +23,7 @@ var upstreamTools = []string{gofixtures.UpstreamBroken, gofixtures.UpstreamEcho,
 
 // listedUpstreamTools are all tools of the shared upstream, sorted.
 var listedUpstreamTools = []string{
+	gofixtures.UpstreamAsk,
 	gofixtures.UpstreamBroken,
 	gofixtures.UpstreamEcho,
 	gofixtures.UpstreamToolError,
@@ -101,6 +103,120 @@ func TestOutboundToolNewUpstream(t *testing.T) {
 			require.False(t, result.IsError, "tool error: %s", contentText(result))
 			require.Equal(t, contract.Output{Message: "late", Kind: gofixtures.KindUpstream}, structured(t, result))
 		})
+	}
+}
+
+// upstreamAnswers are the answers to the questions of UpstreamAsk.
+var upstreamAnswers = map[string]string{"city": "Paris", "seat": "12A"}
+
+// TestOutboundElicitation calls an upstream tool that asks two questions. The
+// questions go through the proxy and the connector to the Go MCP client, and
+// the answers go back.
+func TestOutboundElicitation(t *testing.T) {
+	t.Parallel()
+
+	for _, proxy := range harness.ProxyLangs {
+		for _, test := range []struct {
+			name            string
+			stateful        bool
+			protocolVersion string
+		}{
+			{"input_required", false, ""},
+			{"earlier protocol version", true, "2025-11-25"},
+		} {
+			t.Run(proxy+"/"+test.name, func(t *testing.T) {
+				t.Parallel()
+				endpoint, err := env.Proxy(proxy)
+				require.NoError(t, err)
+				url, err := env.Connector(harness.ConnectorOptions{
+					Services: []inbound.Service{{Name: harness.UpstreamService, Endpoint: endpoint}},
+					Stateful: test.stateful,
+				})
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+				defer cancel()
+				session, err := harness.ConnectMCPWithOptions(ctx, url, &mcp.ClientOptions{
+					ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+						key := req.Params.Message
+						return &mcp.ElicitResult{Action: "accept", Content: map[string]any{key: upstreamAnswers[key]}}, nil
+					},
+				}, &mcp.ClientSessionOptions{ProtocolVersion: test.protocolVersion})
+				require.NoError(t, err)
+				defer func() { _ = session.Close() }()
+
+				result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: gofixtures.UpstreamAsk, Arguments: contract.Input{Message: "trip"}})
+				require.NoError(t, err)
+				require.False(t, result.IsError, "tool error: %s", contentText(result))
+				require.Equal(t, map[string]any{"message": "trip", "city": "Paris", "seat": "12A"}, result.StructuredContent)
+			})
+		}
+	}
+}
+
+// TestOutboundElicitationFromTasksClient calls the asking upstream tool with a
+// client that supports tasks. The client can answer only if the upstream asks
+// before the connector returns a task.
+func TestOutboundElicitationFromTasksClient(t *testing.T) {
+	t.Parallel()
+
+	for _, proxy := range harness.ProxyLangs {
+		for _, returnTaskAfter := range []time.Duration{0, callTimeout} {
+			t.Run(proxy+"/"+returnTaskAfter.String(), func(t *testing.T) {
+				t.Parallel()
+				endpoint, err := env.Proxy(proxy)
+				require.NoError(t, err)
+				url, err := env.Connector(harness.ConnectorOptions{
+					Services:        []inbound.Service{{Name: harness.UpstreamService, Endpoint: endpoint}},
+					ReturnTaskAfter: returnTaskAfter,
+				})
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+				defer cancel()
+				client := harness.TaskClient{URL: url}
+				input := contract.Input{Message: "trip"}
+
+				created, result, err := client.CallTool(ctx, gofixtures.UpstreamAsk, input)
+				require.NoError(t, err)
+				if returnTaskAfter == 0 {
+					require.Equal(t, "task", created.ResultType)
+					waitForTask(ctx, t, client, created.TaskID, "failed")
+					return
+				}
+				for _, key := range []string{"city", "seat"} {
+					require.NotNil(t, result)
+					require.True(t, result.NeedsInput())
+					require.Contains(t, result.InputRequests, key)
+					_, result, err = client.AnswerTool(ctx, gofixtures.UpstreamAsk, input, result.RequestState,
+						map[string]*mcp.ElicitResult{key: {Action: "accept", Content: map[string]any{key: upstreamAnswers[key]}}})
+					require.NoError(t, err)
+				}
+				require.NotNil(t, result)
+				require.Equal(t, map[string]any{"message": "trip", "city": "Paris", "seat": "12A"}, result.StructuredContent)
+			})
+		}
+	}
+}
+
+// TestOutboundElicitationFromWorkflow calls the asking upstream tool from a
+// Workflow. NexusMCPClient cannot answer, so the call returns a tool error.
+func TestOutboundElicitationFromWorkflow(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range []string{"python", "typescript"} {
+		for _, proxy := range harness.ProxyLangs {
+			t.Run(caller+"/"+proxy, func(t *testing.T) {
+				t.Parallel()
+				endpoint, err := env.Proxy(proxy)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+				defer cancel()
+
+				result, err := env.CallTool(ctx, caller, endpoint, harness.UpstreamService, gofixtures.UpstreamAsk, contract.Input{Message: "trip"})
+				require.NoError(t, err)
+				require.True(t, result.IsError)
+				require.Contains(t, result.Text, "asked for input")
+			})
+		}
 	}
 }
 

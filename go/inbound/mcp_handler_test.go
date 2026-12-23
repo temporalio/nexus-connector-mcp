@@ -37,6 +37,8 @@ import (
 //     ask for input.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
+//   - Operations in replies return the next entry of their list. The operation
+//     keeps its entry.
 //   - Operations in results return their entry.
 //   - Operations in failures fail with their entry.
 //   - Other operations fail, as an unknown Nexus operation does.
@@ -48,6 +50,7 @@ type fakeClient struct {
 	toolLists     map[string]string
 	blockToolList bool
 	results       map[string]string
+	replies       map[string][]string
 	failures      map[string]error
 	readError     error
 	starts        []client.StartNexusOperationOptions
@@ -133,6 +136,9 @@ func (n *fakeNexusClient) ExecuteOperation(_ context.Context, operation, input a
 	}
 	name, _ := operation.(string)
 	h := &fakeHandle{parent: c, id: options.ID, operation: name, route: n.options}
+	if replies := c.replies[name]; len(replies) > 0 {
+		h.reply, c.replies[name] = replies[0], replies[1:]
+	}
 	c.operations[options.ID] = h
 	if in, ok := input.(wire.ProvideInput); ok && c.onInput != nil {
 		c.onInput(in)
@@ -149,6 +155,8 @@ type fakeHandle struct {
 	// route is the service and endpoint that started the operation.
 	route   client.NexusClientOptions
 	missing bool
+	// reply is the result from fakeClient.replies, or empty.
+	reply string
 	// status overrides the status that Describe derives from the operation.
 	status enumspb.NexusOperationExecutionStatus
 }
@@ -170,6 +178,8 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 		return readError
 	case failure != nil:
 		return failure
+	case h.reply != "":
+		result = h.reply
 	case h.operation == "list_tools" && (blockToolList || toolList == blockedList):
 		<-ctx.Done()
 		return ctx.Err()
