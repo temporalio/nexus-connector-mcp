@@ -67,6 +67,8 @@ func listTools(ctx context.Context, u *Upstream) ([]*mcp.Tool, error) {
 			names[tool.Name] = true
 			tools = append(tools, tool)
 		}
+		// The SDK does not tell an empty cursor from a missing one, so an empty
+		// cursor ends the list.
 		if page.NextCursor == "" {
 			return tools, nil
 		}

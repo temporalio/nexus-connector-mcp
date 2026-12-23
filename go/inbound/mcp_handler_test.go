@@ -21,13 +21,16 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
+
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 // fakeClient runs Nexus operations in memory.
 //   - list_tools returns the tool list of the service: its entry in
 //     toolLists, or toolList. With blockToolList, or when the entry is
 //     blockedList, it runs until the read context ends. It returns the list
-//     of the time that the read starts, after listDelay.
+//     of the time that the read starts, after listDelay. With a cursor in the
+//     input, it returns the entry of the cursor in toolPages.
 //   - "slow" runs until the read context ends.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
@@ -39,6 +42,7 @@ type fakeClient struct {
 	mu            sync.Mutex
 	toolList      string
 	toolLists     map[string]string
+	toolPages     map[string]string
 	blockToolList bool
 	listDelay     time.Duration
 	results       map[string]string
@@ -113,7 +117,7 @@ func (n *fakeNexusClient) ExecuteOperation(ctx context.Context, operation, input
 		return nil, errors.New("start rejected")
 	}
 	name, _ := operation.(string)
-	h := &fakeHandle{parent: c, id: options.ID, operation: name, route: n.options}
+	h := &fakeHandle{parent: c, id: options.ID, operation: name, input: input, route: n.options}
 	c.operations[options.ID] = h
 	return h, nil
 }
@@ -124,6 +128,7 @@ type fakeHandle struct {
 	parent    *fakeClient
 	id        string
 	operation string
+	input     any
 	// route is the service and endpoint that started the operation.
 	route   client.NexusClientOptions
 	missing bool
@@ -139,6 +144,9 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 	readError, toolList, blockToolList, listDelay := c.readError, c.toolList, c.blockToolList, c.listDelay
 	if list, ok := c.toolLists[h.route.Service]; ok {
 		toolList = list
+	}
+	if in, ok := h.input.(wire.ListToolsInput); ok {
+		toolList = c.toolPages[*in.Cursor]
 	}
 	result, known := c.results[h.operation]
 	c.mu.Unlock()
@@ -244,7 +252,7 @@ func call(ctx context.Context, c *connector, name, args string) (mcp.Result, err
 
 func listedNames(t *testing.T, c *connector) []string {
 	t.Helper()
-	result, err := c.listTools(t.Context(), testPrefix)
+	result, err := c.listTools(t.Context(), testPrefix, "")
 	require.NoError(t, err)
 	names := make([]string, 0, len(result.Tools))
 	for _, tool := range result.Tools {
@@ -363,7 +371,7 @@ func TestListToolsKeepsOutputSchema(t *testing.T) {
 	fake := newFakeClient()
 	c := newConnector(fake, Options{})
 	require.Equal(t, []string{"lookup", "slow", "fails"}, listedNames(t, c))
-	result, err := c.listTools(t.Context(), testPrefix)
+	result, err := c.listTools(t.Context(), testPrefix, "")
 	require.NoError(t, err)
 	require.NotNil(t, result.Tools[0].OutputSchema)
 	require.Equal(t, "private", result.CacheScope)
@@ -383,7 +391,7 @@ func TestListToolsRejectsInvalidToolNames(t *testing.T) {
 	} {
 		fake := newFakeClient()
 		fake.toolList = test.toolList
-		_, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix)
+		_, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix, "")
 		var rpcErr *jsonrpc.Error
 		require.ErrorAs(t, err, &rpcErr, test.toolList)
 		require.EqualValues(t, jsonrpc.CodeInternalError, rpcErr.Code)
@@ -408,7 +416,7 @@ func TestListToolsErrors(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fake := newFakeClient()
 				test.change(fake)
-				_, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix)
+				_, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix, "")
 				requireRPCError(t, err, jsonrpc.CodeInternalError, `list tools of service "svc-a"`)
 				requireRPCError(t, err, jsonrpc.CodeInternalError, test.message)
 			})
@@ -422,7 +430,7 @@ func TestEmptyToolListEncodesEmptyArray(t *testing.T) {
 	for _, toolList := range []string{`{"tools":[]}`, `{}`} {
 		fake := newFakeClient()
 		fake.toolList = toolList
-		result, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix)
+		result, err := newConnector(fake, Options{}).listTools(t.Context(), testPrefix, "")
 		require.NoError(t, err)
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)

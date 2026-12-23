@@ -49,6 +49,7 @@ from temporalio.nexus import (
     temporal_operation,
 )
 from temporalio.nexus import info as nexus_info
+from temporalio.nexusmcp._pages import list_tools_page
 from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -92,12 +93,21 @@ def service_handler(
     class _ProxyService:
         @nexusrpc.handler.sync_operation(name=LIST_TOOLS_OPERATION)
         async def list_tools(
-            self, ctx: nexusrpc.handler.StartOperationContext, input: None
+            self,
+            ctx: nexusrpc.handler.StartOperationContext,
+            input: dict[str, Any] | None,
         ) -> dict[str, Any]:
-            try:
-                return {"tools": await cache.list_tools()}
-            except (ToolListInvalidError, ToolListUnavailableError) as err:
-                raise _discovery_error(err) from None
+            # The later pages come from the cached list if this Worker listed the
+            # tools recently, so they do not wait for a discovery each. Another
+            # Worker can serve the first page, so the cached list can be old or
+            # miss the cursor.
+            tools = cache.recent_tools_with((input or {}).get("cursor"))
+            if tools is None:
+                try:
+                    tools = await cache.list_tools()
+                except (ToolListInvalidError, ToolListUnavailableError) as err:
+                    raise _discovery_error(err) from None
+            return list_tools_page(tools, input)
 
         # Calling an upstream tool is handled by a dynamic handler, since we
         # don't know the names of the tools provided by an upstream server.

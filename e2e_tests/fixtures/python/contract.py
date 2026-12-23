@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 
 SERVICE = "contract"
+LARGE_SERVICE = "large"
+LARGE_TOOLS = [f"tool_{i:04}" for i in range(3000)]
+LARGE_DESCRIPTION = "x" * 1000
 
 
 @dataclass

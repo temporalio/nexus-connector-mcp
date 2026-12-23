@@ -54,10 +54,11 @@ const (
 )
 
 // listToolsResult is the output of list_tools: an MCP tools/list result with
-// only the tools. mcp.ListToolsResult also encodes its cache fields, with an
-// empty cacheScope that other MCP SDKs reject.
+// only the tools and the cursor. mcp.ListToolsResult also encodes its cache
+// fields, with an empty cacheScope that other MCP SDKs reject.
 type listToolsResult struct {
-	Tools []*mcp.Tool `json:"tools"`
+	Tools      []*mcp.Tool `json:"tools"`
+	NextCursor string      `json:"nextCursor,omitempty"`
 }
 
 // newService returns the Nexus service of an upstream. Discovery changes the
@@ -69,13 +70,27 @@ type listToolsResult struct {
 func newService(u *Upstream, c *toolCache, activityName string) *nexus.Service {
 	service := nexus.NewService(u.Service)
 	service.MustRegister(nexus.NewSyncOperation(wire.ListToolsOperation,
-		func(ctx context.Context, _ nexus.NoValue, _ nexus.StartOperationOptions) (*listToolsResult, error) {
-			// The Worker logger comes from the client options of the user.
-			tools, err := handleListTools(ctx, temporalnexus.GetLogger(ctx), c)
+		func(ctx context.Context, input *wire.ListToolsInput, _ nexus.StartOperationOptions) (*listToolsResult, error) {
+			// The later pages come from the cached list if this Worker listed the
+			// tools recently, so they do not wait for a discovery each. Another
+			// Worker can serve the first page, so the cached list can be old or
+			// miss the cursor.
+			var tools []*mcp.Tool
+			if input != nil && input.Cursor != nil {
+				tools = c.recentToolsWith(*input.Cursor)
+			}
+			if tools == nil {
+				var err error
+				// The Worker logger comes from the client options of the user.
+				if tools, err = handleListTools(ctx, temporalnexus.GetLogger(ctx), c); err != nil {
+					return nil, err
+				}
+			}
+			page, nextCursor, err := wire.ListToolsPage(tools, input)
 			if err != nil {
 				return nil, err
 			}
-			return &listToolsResult{Tools: tools}, nil
+			return &listToolsResult{Tools: page, NextCursor: nextCursor}, nil
 		}))
 
 	// Calling an upstream tool is handled by a dynamic handler, since we don't know

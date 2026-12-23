@@ -10,9 +10,19 @@
 // Nexus-fronted update-with-start operation.
 package contract
 
+import "fmt"
+
 const (
 	// Service is the Nexus service name of the contract service.
 	Service = "contract"
+
+	// LargeService is the Nexus service name of the large service. Each handler
+	// serves LargeTools as sync operations. Each tool has a description of
+	// LargeDescriptionBytes, so the list is larger than one Temporal payload.
+	LargeService = "large"
+	// LargeDescriptionBytes is the length of each tool description of
+	// LargeService.
+	LargeDescriptionBytes = 1000
 
 	// Operations that echo their input. Each one uses a different kind of
 	// Nexus operation.
@@ -69,6 +79,17 @@ var EchoOperations = []string{SyncEcho, WorkflowRun, StartWorkflow, StartActivit
 
 // Tools are the tool names that list_tools returns, in sorted order.
 var Tools = []string{CustomAsync, Fail, RenamedEcho, Slow, StartActivity, StartUpdate, StartWorkflow, SyncEcho, TemporalSync, WorkflowRun}
+
+// LargeTools are the tools of LargeService, in sorted order.
+var LargeTools = largeTools()
+
+func largeTools() []string {
+	names := make([]string, 3000)
+	for i := range names {
+		names[i] = fmt.Sprintf("tool_%04d", i)
+	}
+	return names
+}
 
 // kinds maps an echo operation to the primitive that backs it.
 var kinds = map[string]string{

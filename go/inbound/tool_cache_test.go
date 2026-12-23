@@ -54,7 +54,7 @@ func TestToolListIsCachedForTheTTL(t *testing.T) {
 		{time.Minute, time.Minute},
 	} {
 		cacheTest(t, Options{ToolListTTL: test.option}, func(t *testing.T, fake *fakeClient, c *connector, _ *strings.Builder) {
-			first, err := c.listTools(t.Context(), testPrefix)
+			first, err := c.listTools(t.Context(), testPrefix, "")
 			require.NoError(t, err)
 			require.EqualValues(t, test.ttl.Milliseconds(), first.TTLMs)
 
@@ -63,7 +63,7 @@ func TestToolListIsCachedForTheTTL(t *testing.T) {
 			time.Sleep(10 * time.Second)
 			_, err = call(t.Context(), c, "lookup", "")
 			require.NoError(t, err)
-			second, err := c.listTools(t.Context(), testPrefix)
+			second, err := c.listTools(t.Context(), testPrefix, "")
 			require.NoError(t, err)
 			require.Equal(t, first.Tools, second.Tools)
 			require.EqualValues(t, (test.ttl - 10*time.Second).Milliseconds(), second.TTLMs)
@@ -80,7 +80,7 @@ func TestListToolsReturnsCopiesOfCachedTools(t *testing.T) {
 	t.Parallel()
 
 	c := newConnector(newFakeClient(), Options{})
-	first, err := c.listTools(t.Context(), testPrefix)
+	first, err := c.listTools(t.Context(), testPrefix, "")
 	require.NoError(t, err)
 	first.Tools[0].Name = "changed"
 	require.Equal(t, []string{"lookup", "slow", "fails"}, listedNames(t, c))
@@ -99,7 +99,7 @@ func TestFailedReadServesTheLastList(t *testing.T) {
 
 		// One read fails. The next one is refreshInterval later.
 		for range 3 {
-			result, err := c.listTools(t.Context(), testPrefix)
+			result, err := c.listTools(t.Context(), testPrefix, "")
 			require.NoError(t, err)
 			require.Equal(t, "lookup", result.Tools[0].Name)
 			require.EqualValues(t, refreshInterval.Milliseconds(), result.TTLMs)
@@ -125,7 +125,7 @@ func TestListToolsServesTheLastListWhenTheReadIsSlow(t *testing.T) {
 		})
 		time.Sleep(defaultToolListTTL)
 		start := time.Now()
-		result, err := c.listTools(t.Context(), testPrefix)
+		result, err := c.listTools(t.Context(), testPrefix, "")
 		require.NoError(t, err)
 		require.Equal(t, readWait, time.Since(start))
 		require.Equal(t, "lookup", result.Tools[0].Name)
@@ -250,7 +250,7 @@ func TestFailedReadKeepsTheListFreshForAtMostTheTTL(t *testing.T) {
 		listedNames(t, c)
 		fake.set(func() { fake.readError = serviceerror.NewUnavailable("read unavailable") })
 		time.Sleep(time.Second)
-		result, err := c.listTools(t.Context(), testPrefix)
+		result, err := c.listTools(t.Context(), testPrefix, "")
 		require.NoError(t, err)
 		require.EqualValues(t, time.Second.Milliseconds(), result.TTLMs)
 	})
@@ -261,7 +261,7 @@ func TestCallToolReadsAgainAfterItJoinsARunningRead(t *testing.T) {
 
 	cacheTest(t, Options{}, func(t *testing.T, fake *fakeClient, c *connector, _ *strings.Builder) {
 		fake.set(func() { fake.listDelay = time.Second })
-		go func() { _, _ = c.listTools(t.Context(), testPrefix) }()
+		go func() { _, _ = c.listTools(t.Context(), testPrefix, "") }()
 		synctest.Wait()
 		// The service adds a tool after the running read started.
 		fake.set(func() {
@@ -283,13 +283,13 @@ func TestConcurrentCallersShareOneRead(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, err := c.listTools(ctx, testPrefix)
+			_, err := c.listTools(ctx, testPrefix, "")
 			require.ErrorIs(t, err, context.Canceled)
 		})
 		synctest.Wait()
 		for range 5 {
 			wg.Go(func() {
-				_, err := c.listTools(t.Context(), testPrefix)
+				_, err := c.listTools(t.Context(), testPrefix, "")
 				require.NoError(t, err)
 			})
 		}
@@ -305,7 +305,7 @@ func TestSharedReadHasNoCallerData(t *testing.T) {
 
 	fake := newFakeClient()
 	ctx := context.WithValue(t.Context(), requestExtraKey{}, &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: "issuer#alice"}})
-	_, err := newConnector(fake, Options{}).listTools(ctx, testPrefix)
+	_, err := newConnector(fake, Options{}).listTools(ctx, testPrefix, "")
 	require.NoError(t, err)
 	require.Regexp(t, `^mcp-inbound-cache-svc-a-ep-a-list_tools-[0-9a-f]{32}$`, fake.starts[0].ID)
 	require.Nil(t, requestExtra(fake.startContexts[0]))
@@ -317,7 +317,7 @@ func TestNeverCacheToolsReadsTheListForEachRequest(t *testing.T) {
 	fake := newFakeClient()
 	c := newConnector(fake, Options{ToolListTTL: NeverCacheTools})
 	ctx := context.WithValue(t.Context(), requestExtraKey{}, &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: "issuer#alice"}})
-	result, err := c.listTools(ctx, testPrefix)
+	result, err := c.listTools(ctx, testPrefix, "")
 	require.NoError(t, err)
 	require.Zero(t, result.TTLMs)
 	_, err = call(ctx, c, "lookup", "")

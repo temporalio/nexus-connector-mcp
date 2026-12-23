@@ -300,6 +300,67 @@ func TestListToolsResultHasOnlyTools(t *testing.T) {
 	require.Equal(t, []string{"tools"}, slices.Collect(maps.Keys(result)))
 }
 
+// The first page runs a discovery. The later pages come from the cached list,
+// unless it is old or misses the cursor.
+func TestListToolsPagesRunOneDiscovery(t *testing.T) {
+	t.Parallel()
+
+	var discoveries atomic.Int32
+	upstream := &fakeUpstream{list: func(context.Context, *mcp.ListToolsParams) (*mcp.ListToolsResult, error) {
+		discoveries.Add(1)
+		var tools []*mcp.Tool
+		for _, name := range []string{"b", "a"} {
+			tools = append(tools, &mcp.Tool{Name: name, Description: strings.Repeat("x", 300<<10)})
+		}
+		return &mcp.ListToolsResult{Tools: tools}, nil
+	}}
+	u := prepared(t, Upstream{ClientFactory: upstream.factory(t)})
+	c := newToolCache(u)
+	service := newService(u, c, activityName(u.Service))
+	list := func(cursor *string) (listToolsResult, error) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterNexusService(service)
+		env.ExecuteWorkflow(func(ctx workflow.Context) (result listToolsResult, err error) {
+			err = workflow.NewNexusClient("endpoint", u.Service).
+				ExecuteOperation(ctx, wire.ListToolsOperation, wire.ListToolsInput{Cursor: cursor}, workflow.NexusOperationOptions{}).
+				Get(ctx, &result)
+			return result, err
+		})
+		var result listToolsResult
+		if err := env.GetWorkflowError(); err != nil {
+			return result, err
+		}
+		return result, env.GetWorkflowResult(&result)
+	}
+
+	// The cached list is empty, so the page runs a discovery.
+	page, err := list(new("b"))
+	require.NoError(t, err)
+	require.Len(t, page.Tools, 1)
+	require.Equal(t, "a", page.Tools[0].Name)
+	require.Empty(t, page.NextCursor)
+	require.EqualValues(t, 1, discoveries.Load())
+
+	page, err = list(nil)
+	require.NoError(t, err)
+	require.Equal(t, "b", page.NextCursor)
+	require.EqualValues(t, 2, discoveries.Load())
+	_, err = list(&page.NextCursor)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, discoveries.Load())
+
+	// An old list can differ from the list of the first page.
+	c.listedAt = time.Now().Add(-2 * maxPagesAge)
+	_, err = list(&page.NextCursor)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, discoveries.Load())
+
+	_, err = list(new("missing"))
+	require.ErrorContains(t, err, `invalid cursor "missing"`)
+	require.EqualValues(t, 4, discoveries.Load())
+}
+
 func TestToolCacheFollowsUpstreamChangesAndKeepsListOnFailure(t *testing.T) {
 	t.Parallel()
 
@@ -533,6 +594,8 @@ func TestListToolsServesTheLastListWhenDiscoveryHangs(t *testing.T) {
 		_, err := c.listTools(t.Context(), discardLogger)
 		require.NoError(t, err)
 
+		time.Sleep(2 * maxPagesAge)
+		require.Nil(t, c.recentToolsWith("a"))
 		hang.Store(true)
 		for range 2 {
 			start := time.Now()
@@ -540,6 +603,8 @@ func TestListToolsServesTheLastListWhenDiscoveryHangs(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "a", tools[0].Name)
 			require.Equal(t, discoveryWait, time.Since(start))
+			// The later pages of the listing do not wait again.
+			require.NotNil(t, c.recentToolsWith("a"))
 		}
 		// The discovery ends, and the backoff starts.
 		time.Sleep(discoveryTimeout - 2*discoveryWait)

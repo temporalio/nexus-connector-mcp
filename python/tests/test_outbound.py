@@ -73,6 +73,7 @@ class FakeUpstream:
         self.error: BaseException | None = None
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
         self.repeat_cursor = False
+        self.second_cursor = "page-2"
         self.entered = 0
         # Holds tools/list until it is set.
         self.gate: asyncio.Event | None = None
@@ -88,7 +89,7 @@ class FakeUpstream:
         if self.repeat_cursor:
             return ListToolsResult(tools=[], next_cursor="page-2")
         if cursor is None:
-            return ListToolsResult(tools=self.tools[:1], next_cursor="page-2")
+            return ListToolsResult(tools=self.tools[:1], next_cursor=self.second_cursor)
         return ListToolsResult(tools=self.tools[1:])
 
     async def call_tool(
@@ -420,6 +421,43 @@ async def test_list_tools_reads_all_pages_and_keeps_metadata() -> None:
     assert fake.entered == 1
 
 
+async def test_list_tools_pages_run_one_discovery() -> None:
+    fake, _, plugin = setup_proxy()
+    for tool in fake.tools:
+        tool.description = "x" * 300 * 1024
+    handler = operation_handler(plugin, "list_tools")
+
+    async def list_page(cursor: Any) -> dict[str, Any]:
+        input = None if cursor is None else {"cursor": cursor}
+        result: dict[str, Any] = (
+            await handler.start(context("list_tools"), input)
+        ).value
+        return result
+
+    # The cached list is empty, so the page runs a discovery.
+    page = await list_page("a")
+    assert [tool["name"] for tool in page["tools"]] == ["b"]
+    assert "nextCursor" not in page
+    assert fake.entered == 1
+
+    page = await list_page(None)
+    assert [tool["name"] for tool in page["tools"]] == ["a"]
+    assert fake.entered == 2
+    await list_page(page["nextCursor"])
+    assert fake.entered == 2
+
+    # An old list can differ from the list of the first page.
+    tool_cache(plugin)._listed_at -= 2 * _tool_cache._MAX_PAGES_AGE
+    await list_page(page["nextCursor"])
+    assert fake.entered == 3
+
+    for discoveries, cursor in enumerate(["missing", "", ["a"]], start=4):
+        with pytest.raises(nexusrpc.HandlerError, match="invalid cursor") as err:
+            await list_page(cursor)
+        assert err.value.type == nexusrpc.HandlerErrorType.BAD_REQUEST
+        assert fake.entered == discoveries
+
+
 async def test_tool_cache_follows_changes_and_keeps_list_on_failure() -> None:
     fake, _, plugin = setup_proxy()
     c = tool_cache(plugin)
@@ -495,6 +533,12 @@ async def test_list_tools_through_a_real_client_rejects_bad_lists(
     plugin = MCPProxyPlugin(options=Options(upstreams=[upstream]))
     await assert_invalid_tool_list(plugin)
     assert "InvalidToolListError" in caplog.text
+
+
+async def test_list_tools_follows_an_empty_cursor() -> None:
+    fake, _, plugin = setup_proxy()
+    fake.second_cursor = ""
+    assert [tool["name"] for tool in await list_tools(plugin)] == ["a", "b"]
 
 
 async def test_list_tools_without_discovery_rejects_a_repeated_cursor() -> None:
@@ -656,8 +700,12 @@ async def test_list_tools_serves_the_last_list_when_discovery_is_slow(
     monkeypatch.setattr(_tool_cache, "_DISCOVERY_WAIT", 0.01)
     fake.gate = asyncio.Event()
     fake.tools = fake.tools[:1]
+    c._listed_at -= 2 * _tool_cache._MAX_PAGES_AGE
+    assert c.recent_tools_with("a") is None
     for _ in range(2):
         assert [tool["name"] for tool in await c.list_tools()] == ["a", "b"]
+        # The later pages of the listing do not wait again.
+        assert c.recent_tools_with("a") is not None
     assert fake.entered == 2
     # The discovery continues, and its list replaces the last one.
     fake.gate.set()
