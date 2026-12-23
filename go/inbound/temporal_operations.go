@@ -50,9 +50,8 @@ type opState struct {
 	// run is the Workflow run that the operation started, or nil. Only such
 	// an operation can ask the client for input.
 	run *wire.WorkflowRun
-	// service and endpoint are the Nexus service and endpoint of the
-	// operation.
-	service, endpoint string
+	// service, endpoint, and operation name the Nexus operation.
+	service, endpoint, operation string
 }
 
 // nexusClient starts standalone Nexus operations on one Nexus service and
@@ -93,6 +92,7 @@ func (o operations) describe(ctx context.Context, id string) (opState, error) {
 		run:       backingRun(d.RawInfo.GetLinks()),
 		service:   d.Service,
 		endpoint:  d.Endpoint,
+		operation: d.Operation,
 	}
 	switch d.Status {
 	case enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING:

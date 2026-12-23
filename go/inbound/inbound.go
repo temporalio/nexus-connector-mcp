@@ -22,9 +22,9 @@ import (
 	"go.temporal.io/sdk/client"
 )
 
-// NeverReturnTask is an [Options.ReturnTaskAfter] value. The connector waits
-// for the operation to complete or for the caller to cancel. It never returns
-// a task.
+// NeverReturnTask is an [Options.ReturnTaskAfter] value. The connector never
+// returns a task. It waits until the operation completes, the tool asks for
+// input, or the caller cancels.
 const NeverReturnTask time.Duration = -1
 
 // Service is one route from the connector to a Nexus service.

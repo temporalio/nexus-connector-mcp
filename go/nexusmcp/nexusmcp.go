@@ -10,7 +10,8 @@
 //
 // A tool backed by a Workflow run can ask the MCP client for input with an
 // [Elicitor]. Register adds the get_input_requests and provide_input
-// operations, which the connector calls for the MCP tasks extension.
+// operations, which the connector calls to read the requests and to send the
+// answers.
 package nexusmcp
 
 import (

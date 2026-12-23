@@ -153,10 +153,13 @@ type ConnectorOptions struct {
 	Services        []inbound.Service
 	PrefixToolNames bool
 	ReturnTaskAfter time.Duration
+	// Stateful serves sessions. A client before MCP 2026-07-28 needs one to
+	// answer elicitation requests.
+	Stateful bool
 }
 
-// Connector serves an inbound connector over stateless Streamable HTTP, once
-// per option set. It returns the MCP URL. A client disconnect cancels the tool
+// Connector serves an inbound connector over Streamable HTTP, once per
+// option set. It returns the MCP URL. A client disconnect cancels the tool
 // call, as the README of the go module recommends.
 func (e *Env) Connector(opts ConnectorOptions) (string, error) {
 	key := fmt.Sprintf("connector-%+v", opts)
@@ -172,7 +175,7 @@ func (e *Env) Connector(opts ConnectorOptions) (string, error) {
 		}
 		handler := mcp.NewStreamableHTTPHandler(
 			func(*http.Request) *mcp.Server { return server },
-			&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true},
+			&mcp.StreamableHTTPOptions{Stateless: !opts.Stateful, PropagateRequestCancellation: true},
 		)
 		httpServer := httptest.NewServer(handler)
 		e.OnStop(func() {
@@ -187,6 +190,11 @@ func (e *Env) Connector(opts ConnectorOptions) (string, error) {
 
 // ConnectMCP connects a Go MCP client to url.
 func ConnectMCP(ctx context.Context, url string) (*mcp.ClientSession, error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "v0.0.0"}, nil)
-	return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url}, nil)
+	return ConnectMCPWithOptions(ctx, url, nil, nil)
+}
+
+// ConnectMCPWithOptions connects a Go MCP client with options to url.
+func ConnectMCPWithOptions(ctx context.Context, url string, options *mcp.ClientOptions, sessionOptions *mcp.ClientSessionOptions) (*mcp.ClientSession, error) {
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "v0.0.0"}, options)
+	return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: url}, sessionOptions)
 }

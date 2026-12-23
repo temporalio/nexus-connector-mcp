@@ -32,8 +32,9 @@ import (
 //     toolLists, or toolList. With blockToolList, or when the entry is
 //     blockedList, it runs until the read context ends.
 //   - "slow" runs until the read context ends.
-//   - "asks" runs until the read context ends. Its description links it to
-//     the Workflow run asksRun, so it can ask for input.
+//   - "asks" runs until results has an entry for it, or until the read context
+//     ends. Its description links it to the Workflow run asksRun, so it can
+//     ask for input.
 //   - "fails" fails with an application error.
 //   - "bad_start" cannot start.
 //   - Operations in results return their entry.
@@ -53,6 +54,8 @@ type fakeClient struct {
 	inputs        []any
 	cancelled     []string
 	operations    map[string]*fakeHandle
+	// onInput runs when provide_input starts. It holds mu.
+	onInput func(wire.ProvideInput)
 
 	nexusClients []client.NexusClientOptions
 }
@@ -131,6 +134,9 @@ func (n *fakeNexusClient) ExecuteOperation(_ context.Context, operation, input a
 	name, _ := operation.(string)
 	h := &fakeHandle{parent: c, id: options.ID, operation: name, route: n.options}
 	c.operations[options.ID] = h
+	if in, ok := input.(wire.ProvideInput); ok && c.onInput != nil {
+		c.onInput(in)
+	}
 	return h, nil
 }
 
@@ -169,7 +175,15 @@ func (h *fakeHandle) Get(ctx context.Context, out any) error {
 		return ctx.Err()
 	case h.operation == "list_tools":
 		return json.Unmarshal([]byte(toolList), out)
-	case h.operation == "slow", h.operation == "asks":
+	case h.operation == "asks" && known:
+	case h.operation == "asks":
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+			return h.Get(ctx, out)
+		}
+	case h.operation == "slow":
 		<-ctx.Done()
 		return ctx.Err()
 	case h.operation == "fails":
@@ -190,7 +204,7 @@ func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOpti
 	}
 	d := &client.NexusOperationExecutionDescription{}
 	d.ScheduledTime = time.Unix(100, 0)
-	d.Service, d.Endpoint = h.route.Service, h.route.Endpoint
+	d.Service, d.Endpoint, d.Operation = h.route.Service, h.route.Endpoint, h.operation
 	d.Status = h.status
 	if d.Status == enumspb.NEXUS_OPERATION_EXECUTION_STATUS_UNSPECIFIED {
 		switch h.operation {

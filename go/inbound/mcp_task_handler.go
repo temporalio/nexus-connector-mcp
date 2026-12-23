@@ -28,7 +28,7 @@ const (
 	getInputTimeout     = 3 * time.Second
 	provideInputTimeout = 10 * time.Second
 	// inputIDPrefix starts the operation IDs of the input operations.
-	inputIDPrefix = idPrefix + "-tasks"
+	inputIDPrefix = idPrefix + "-input"
 )
 
 // errUnknownTask answers a task ID that is not valid for the caller, or whose
@@ -110,7 +110,8 @@ func (c *connector) getTask(ctx context.Context, id string, caps *mcp.ClientCapa
 	switch state.status {
 	case opRunning:
 		out.Task = mcpwire.NewTask(id, mcpwire.TaskWorking, created, updated)
-		if requests := c.inputRequests(ctx, c.routeOf(state), state.run); len(requests) > 0 {
+		// A failed read leaves the task working. inputRequests logs it.
+		if requests, _ := c.inputRequests(ctx, c.routeOf(state), state.run); len(requests) > 0 {
 			if err := mcpwire.CheckInputRequests(caps, requests); err != nil {
 				return nil, err
 			}
@@ -222,17 +223,16 @@ func (c *connector) routeOf(state opState) *route {
 // Workflow run can have input requests. r is the route of the task, or nil
 // when the connector has no route to its service.
 //
-// A handler without elicitation support has no get_input_requests operation.
-// The task then stays working, so a failed read is logged and returns nil. That
-// NOT_FOUND failure happens on each tasks/get, so it is logged at debug level.
-// Other failures are logged as warnings.
+// It logs a failed read. A handler without elicitation support has no
+// get_input_requests operation. That NOT_FOUND failure happens on each read, so
+// it is logged at debug level. Other failures are logged as warnings.
 //
 // TODO(long-nt-tran): read input requests only for tools that declare
-// elicitation in their _meta. Each tasks/get of a running Workflow-backed
-// task now starts one more operation.
-func (c *connector) inputRequests(ctx context.Context, r *route, run *wire.WorkflowRun) mcp.InputRequestMap {
+// elicitation in their _meta. Each read is one more operation, also for a
+// Workflow that never asks for input.
+func (c *connector) inputRequests(ctx context.Context, r *route, run *wire.WorkflowRun) (mcp.InputRequestMap, error) {
 	if run == nil || r == nil {
-		return nil
+		return nil, nil
 	}
 	raw, err := c.runInputOperation(ctx, r, wire.GetInputRequestsOperation, run, getInputTimeout)
 	var out wire.InputRequests
@@ -241,13 +241,14 @@ func (c *connector) inputRequests(ctx context.Context, r *route, run *wire.Workf
 	}
 	if err != nil {
 		level := slog.LevelWarn
-		if isHandlerNotFound(err) {
+		// The caller cancels the read when it no longer needs it.
+		if isHandlerNotFound(err) || ctx.Err() != nil {
 			level = slog.LevelDebug
 		}
 		c.opts.Logger.Log(ctx, level, "could not read input requests", "workflow_id", run.WorkflowID, "error", err)
-		return nil
+		return nil, err
 	}
-	return out.InputRequests
+	return out.InputRequests, nil
 }
 
 // runInputOperation runs an input operation of the handler on route r and
@@ -268,15 +269,11 @@ func (c *connector) runInputOperation(ctx context.Context, r *route, operation s
 
 // taskError maps an error of a task method on task id to a JSON-RPC error.
 func (c *connector) taskError(ctx context.Context, id string, err error) error {
-	var rpcErr *jsonrpc.Error
-	switch {
-	case errors.As(err, &rpcErr):
-		return rpcErr
-	case errors.Is(err, errInvalidOperationID), errors.Is(err, errOperationNotFound):
+	if errors.Is(err, errInvalidOperationID) || errors.Is(err, errOperationNotFound) {
 		// The client gets the same error for both causes. The log tells them
 		// apart. It is at debug level, because any client can cause it.
 		c.opts.Logger.DebugContext(ctx, "unknown task", "task_id", id, "reason", err.Error())
 		return errUnknownTask
 	}
-	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	return rpcError(err)
 }

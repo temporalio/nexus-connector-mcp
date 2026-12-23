@@ -5,12 +5,14 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -178,7 +180,7 @@ func TestElicitationWithMultipleServices(t *testing.T) {
 	require.NoError(t, err)
 	client := harness.TaskClient{URL: url}
 
-	created, _, err := client.CallTool(ctx, gofixtures.ElicitTool, contract.Input{Message: "question"})
+	created, _, err := client.CallTool(ctx, gofixtures.ElicitTool, contract.Input{Message: "question " + uuid.NewString()})
 	require.NoError(t, err)
 	require.Equal(t, "task", created.ResultType)
 	key := requestKey(t, waitForTask(ctx, t, client, created.TaskID, "input_required"))
@@ -189,4 +191,76 @@ func TestElicitationWithMultipleServices(t *testing.T) {
 	task := waitForTask(ctx, t, client, created.TaskID, "completed")
 	require.NotNil(t, task.Result)
 	require.False(t, task.Result.IsError, "tool error: %v", task.Result.Content)
+}
+
+// TestElicitationWithoutTasks calls the elicitation tool with the Go MCP
+// client, which has no tasks extension.
+func TestElicitationWithoutTasks(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name            string
+		stateful        bool
+		protocolVersion string
+	}{
+		// tools/call returns input_required, and the client calls again.
+		{"input_required", false, ""},
+		// The connector sends elicitation/create during tools/call.
+		{"earlier protocol version", true, "2025-11-25"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+			defer cancel()
+
+			question := "question " + uuid.NewString()
+			answer := map[string]any{"answer": "42"}
+			session := connectElicitClient(ctx, t, test.stateful, test.protocolVersion, &mcp.ClientOptions{
+				ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+					if req.Params.Message != question {
+						return nil, fmt.Errorf("unexpected message %q", req.Params.Message)
+					}
+					return &mcp.ElicitResult{Action: "accept", Content: answer}, nil
+				},
+			})
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: gofixtures.ElicitTool, Arguments: contract.Input{Message: question}})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "tool error: %v", result.Content)
+			require.Equal(t, map[string]any{"action": "accept", "content": answer}, result.StructuredContent)
+		})
+	}
+}
+
+// TestElicitationWithoutCapability calls the elicitation tool with a client
+// that cannot answer. The call fails, and the connector cancels the
+// operation, so the Workflow does not wait forever.
+func TestElicitationWithoutCapability(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+	defer cancel()
+
+	message := "no-capability-" + uuid.NewString()
+	session := connectElicitClient(ctx, t, false, "", nil)
+	_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: gofixtures.ElicitTool, Arguments: contract.Input{Message: message}})
+	var rpcErr *jsonrpc.Error
+	require.ErrorAs(t, err, &rpcErr)
+	require.EqualValues(t, mcp.CodeMissingRequiredClientCapabilities, rpcErr.Code)
+	requireWorkflowStatus(ctx, t, gofixtures.ElicitWorkflowID(message), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
+}
+
+// connectElicitClient connects a Go MCP client to a connector for the
+// elicitation service. An empty protocolVersion means the latest version.
+func connectElicitClient(ctx context.Context, t *testing.T, stateful bool, protocolVersion string, options *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
+	endpoint, err := env.Handler("go")
+	require.NoError(t, err)
+	url, err := env.Connector(harness.ConnectorOptions{
+		Services: []inbound.Service{{Name: gofixtures.ElicitService, Endpoint: endpoint}},
+		Stateful: stateful,
+	})
+	require.NoError(t, err)
+	session, err := harness.ConnectMCPWithOptions(ctx, url, options, &mcp.ClientSessionOptions{ProtocolVersion: protocolVersion})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
 }

@@ -12,13 +12,13 @@ export const LIST_TOOLS_OPERATION = 'list_tools';
 
 /**
  * Returns the pending input requests of the Workflow run behind an operation.
- * The inbound connector calls it for `tasks/get`.
+ * The inbound connector calls it for `tools/call` and `tasks/get`.
  */
 export const GET_INPUT_REQUESTS_OPERATION = 'get_input_requests';
 
 /**
  * Sends input responses to the Workflow run behind an operation. The inbound
- * connector calls it for `tasks/update`.
+ * connector calls it for `tools/call` and `tasks/update`.
  */
 export const PROVIDE_INPUT_OPERATION = 'provide_input';
 
