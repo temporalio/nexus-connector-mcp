@@ -4,6 +4,7 @@
 package wire
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -41,6 +42,11 @@ const (
 	ResultFormatKey = "io.temporal/resultFormat"
 	// ResultFormatMCP is the value of [ResultFormatKey] for an MCP tool result.
 	ResultFormatMCP = "mcp"
+
+	// RetryKey is the tool argument that holds a [Retry]. The inbound
+	// connector adds it when it calls a tool of the outbound proxy again with
+	// the answers of the client. The proxy removes it from the arguments.
+	RetryKey = "io.temporal/retry"
 )
 
 // WorkflowRun names a Workflow run in the handler namespace. It is the input of
@@ -63,6 +69,31 @@ type ProvideInput struct {
 	WorkflowRun
 
 	InputResponses map[string]*mcp.ElicitResult `json:"inputResponses"`
+}
+
+// Retry continues an upstream tools/call that returned input_required.
+type Retry struct {
+	// InputResponses maps a key of the upstream inputRequests to its answer.
+	InputResponses map[string]ElicitResult `json:"inputResponses,omitempty"`
+	// RequestState is the requestState that the upstream returned.
+	RequestState string `json:"requestState,omitempty"`
+}
+
+// ElicitResult is an [mcp.ElicitResult] that encodes empty content as {}. The
+// SDK type omits it. A user can accept a form without a value, and an upstream
+// can reject an accepted form that has no content.
+type ElicitResult struct {
+	*mcp.ElicitResult
+}
+
+// MarshalJSON implements [json.Marshaler].
+func (r ElicitResult) MarshalJSON() ([]byte, error) {
+	type sdkResult mcp.ElicitResult // avoid recursion
+	return json.Marshal(struct {
+		*sdkResult
+
+		Content map[string]any `json:"content,omitzero"` // shadows sdkResult.Content
+	}{(*sdkResult)(r.ElicitResult), r.Content})
 }
 
 // ReservedOperations are the operations of a service that are not tools.

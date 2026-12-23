@@ -57,7 +57,17 @@ type InputRequest struct {
 // CallTool sends tools/call. A task result has ResultType "task". A tool
 // result has its fields in tool.
 func (c TaskClient) CallTool(ctx context.Context, name string, arguments any) (task Task, tool *mcp.CallToolResult, err error) {
-	raw, err := c.call(ctx, "tools/call", name, map[string]any{"name": name, "arguments": arguments})
+	return c.callTool(ctx, map[string]any{"name": name, "arguments": arguments}, name)
+}
+
+// AnswerTool sends tools/call again with responses to the input requests of a
+// tool result, and with its requestState. The results are those of CallTool.
+func (c TaskClient) AnswerTool(ctx context.Context, name string, arguments any, state string, responses map[string]*mcp.ElicitResult) (task Task, tool *mcp.CallToolResult, err error) {
+	return c.callTool(ctx, map[string]any{"name": name, "arguments": arguments, "requestState": state, "inputResponses": responses}, name)
+}
+
+func (c TaskClient) callTool(ctx context.Context, params map[string]any, name string) (task Task, tool *mcp.CallToolResult, err error) {
+	raw, err := c.call(ctx, "tools/call", name, params)
 	if err != nil {
 		return Task{}, nil, err
 	}

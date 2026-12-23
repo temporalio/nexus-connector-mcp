@@ -18,10 +18,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     CONNECTION_CLOSED,
+    HEADER_MISMATCH,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     CallToolResult,
+    ElicitResult,
     ImageContent,
+    InputRequiredResult,
     ListToolsResult,
     TextContent,
     Tool,
@@ -47,6 +50,7 @@ from temporalio.nexusmcp.outbound import (  # pyright: ignore[reportPrivateUsage
     _mcp_client,
     _nexus_handler,
     _tool_cache,
+    forward_elicitation,
 )
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
@@ -73,12 +77,16 @@ class FakeUpstream:
         self.error: BaseException | None = None
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
         self.repeat_cursor = False
+        self.listed: list[str | None] = []
+        self.elicitation_callback: object = None
         self.entered = 0
+        self.session: Any = None
 
     async def list_tools(
         self, *, cursor: str | None = None, cache_mode: str = "use"
     ) -> ListToolsResult:
         assert cache_mode == "bypass"
+        self.listed.append(cursor)
         if self.error:
             raise self.error
         if self.repeat_cursor:
@@ -865,11 +873,68 @@ async def test_streamable_http_error_status_is_upstream_error(status: int) -> No
     assert err.value.non_retryable
 
 
+@pytest.mark.parametrize("header_mismatch", [False, True])
+async def test_activity_returns_input_requests(header_mismatch: bool) -> None:
+    fake, _, plugin = setup_proxy()
+    fake.elicitation_callback = forward_elicitation
+    question = InputRequiredResult.model_validate(
+        {
+            "resultType": "input_required",
+            "requestState": "s2",
+            "inputRequests": {
+                "q2": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "message": "city?",
+                        "requestedSchema": {"type": "object", "properties": {}},
+                    },
+                }
+            },
+        }
+    )
+    # The client lists the tools again after a HEADER_MISMATCH error.
+    errors = [MCPError(HEADER_MISMATCH, "stale")] if header_mismatch else []
+    call = AsyncMock(side_effect=[*errors, question])
+    fake.session = SimpleNamespace(call_tool=call)
+    call_input = call_tool_input("a", {"x": 1})
+    call_input.retry = {
+        "requestState": "s1",
+        "inputResponses": {"q1": {"action": "accept", "content": {"name": "Ada"}}},
+    }
+    result = await activity_env().run(call_fn(plugin), call_input)
+    assert result["resultType"] == "input_required"
+    assert result["requestState"] == "s2"
+    assert result["inputRequests"]["q2"]["params"]["message"] == "city?"
+    assert result["_meta"] == {"io.temporal/resultFormat": "mcp"}
+    assert fake.calls == []
+    assert call.await_count == 1 + len(errors)
+    assert fake.listed == ([None, "page-2"] if header_mismatch else [])
+    call.assert_awaited_with(
+        "a",
+        {"x": 1},
+        input_responses={"q1": ElicitResult(action="accept", content={"name": "Ada"})},
+        request_state="s1",
+        allow_input_required=True,
+    )
+
+
+async def test_retry_is_not_an_upstream_argument() -> None:
+    _, _, plugin = setup_proxy()
+    client, _ = nexus_client()
+    retry = {"requestState": "s1", "inputResponses": {}}
+    await start_tool(plugin, client, {"x": 1, "io.temporal/retry": retry})
+    call_input = client.start_activity.call_args.args[1]
+    assert call_input.arguments == {"x": 1}
+    assert call_input.retry == retry
+
+    with pytest.raises(nexusrpc.HandlerError) as err:
+        await start_tool(plugin, client, {"io.temporal/retry": "s1"})
+    assert err.value.type == nexusrpc.HandlerErrorType.BAD_REQUEST
+
+
 async def test_activity_rejects_incomplete_results() -> None:
     fake, _, plugin = setup_proxy()
-    fake.result = CallToolResult.model_validate(
-        {"content": [], "resultType": "input_required"}
-    )
+    fake.result = CallToolResult.model_validate({"content": [], "resultType": "task"})
     with pytest.raises(ApplicationError) as err:
         await activity_env().run(call_fn(plugin), call_tool_input())
     assert err.value.type == "UpstreamProtocolError"

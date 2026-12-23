@@ -81,6 +81,7 @@ Subprocess fixtures:
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
 | `operation_options_test.go` | `TestNexusOperationOptions`, `TestNexusOperationTimeout` | `python`, `typescript` × Go handler | Operation timeouts in the caller history. A timeout gives a tool error. |
 | `outbound_test.go` | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestOutboundInvalidToolList` | Each caller × each proxy | Result, tool error, JSON-RPC error, unknown tool. HTTP 401 and 503, and invalid tool lists, fail with no retries. |
+| | `TestOutboundElicitation…` | Go MCP client, MCP tasks client, `python`, `typescript` × each proxy | The upstream asks two questions, and the MCP client answers. The task fails if the connector already returned one. A Workflow caller gets a tool error. |
 | | `TestOutboundToolNewUpstream` | `go-mcp` × each proxy | A tool added upstream after the proxy cached the list. The call does no `tools/list`. |
 | `multiple_services_test.go` | `TestMultipleServices…`, `TestServesNameThatBreaksMCPRules`, `TestPrefixMakesReservedName`, `TestServiceNameThatCanStartToolNames`, `TestListCancelledWithUncomparableCause` | `go-mcp` × one connector with more than one service | Merged tool list, invalid list, tool names, prefixes, service name checks, a cancelled `tools/list`. |
 
@@ -91,7 +92,7 @@ Each Worker has a task queue and the Nexus endpoint `e2e-<task queue>`.
 | Task queue | Worker | Used by |
 | --- | --- | --- |
 | `contract-<lang>` | Handler of `<lang>` for the contract service | Most tests |
-| `proxy-<lang>` | Proxy of `<lang>` for the shared upstream | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestMultipleServices` |
+| `proxy-<lang>` | Proxy of `<lang>` for the shared upstream | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestOutboundElicitation…`, `TestMultipleServices` |
 | `proxy-<lang>-<list>` | Proxy for an upstream with an invalid list: `reserved` or `duplicate` | `TestOutboundInvalidToolList` |
 | `proxy-<lang>-new-upstream` | Proxy with its own upstream | `TestOutboundToolNewUpstream` |
 | `tool-lists` | Go services with special tool lists | `TestDuplicateToolNames`, `multiple_services_test.go` |
@@ -103,11 +104,12 @@ The contract echo operations return `{message, kind}`. `kind` is the Temporal pr
 The Go handler also serves the `elicit` service. Its tools ask the MCP client for an answer with
 `nexusmcp.Elicitor`. The other handlers do not have it.
 
-The shared upstream lists `echo`, `tool_error`, `broken`, `unauthorized`, and `unavailable`:
+The shared upstream lists `ask`, `echo`, `tool_error`, `broken`, `unauthorized`, and `unavailable`:
 
+- `ask` asks for a city and a seat with `input_required`, one at a time.
 - `broken` returns a JSON-RPC internal error.
 - `unauthorized` returns HTTP 401, and `unavailable` returns HTTP 503, with no JSON-RPC body.
-- These three have `readOnlyHint: true`, so the proxy retries them by default. A test that fails
+- The last three have `readOnlyHint: true`, so the proxy retries them by default. A test that fails
   fast shows that the proxy marks the error as not retryable.
 
 ## Layout

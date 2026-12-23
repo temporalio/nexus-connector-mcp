@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -83,7 +84,11 @@ var errProtocol = errors.New("invalid or incomplete upstream MCP result")
 
 // callTool opens a session, calls the tool, and closes the session. The
 // Activity context sets the deadline of the connection and the call.
-func callTool(ctx context.Context, u *Upstream, tool string, arguments json.RawMessage) (map[string]json.RawMessage, error) {
+//
+// An upstream that asks for input returns input_required, and callTool returns
+// that result. The upstream keeps its state in the requestState of the result,
+// so the next call can use another session.
+func callTool(ctx context.Context, u *Upstream, call callToolInput) (map[string]json.RawMessage, error) {
 	session, err := u.ClientFactory(ctx)
 	if err != nil {
 		return nil, err
@@ -92,16 +97,22 @@ func callTool(ctx context.Context, u *Upstream, tool string, arguments json.RawM
 		return nil, errProtocol
 	}
 	defer func() { _ = session.Close() }()
-	if len(arguments) == 0 {
-		arguments = json.RawMessage(`{}`)
+	params := &mcp.CallToolParams{Name: call.Tool, Arguments: call.Arguments}
+	if len(call.Arguments) == 0 {
+		params.Arguments = json.RawMessage(`{}`)
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+	if call.Retry != nil {
+		params.RequestState = call.Retry.RequestState
+		params.InputResponses = mcp.InputResponseMap{}
+		for key, response := range call.Retry.InputResponses {
+			params.InputResponses[key] = response
+		}
+	}
+	result, err := session.CallTool(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	// The proxy does not support upstream tasks or input requests yet, so it
-	// rejects them. It does not treat them as a complete tool result.
-	if result == nil || result.NeedsInput() {
+	if result == nil {
 		return nil, errProtocol
 	}
 	// Change a copy, so the result of the session stays unchanged.
@@ -125,9 +136,11 @@ func callTool(ctx context.Context, u *Upstream, tool string, arguments json.RawM
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		return nil, errProtocol
 	}
+	// The proxy does not support upstream tasks yet, so it rejects them. It
+	// does not treat them as a complete tool result.
 	var resultType string
 	if raw, ok := fields["resultType"]; ok {
-		if err := json.Unmarshal(raw, &resultType); err != nil || (resultType != "" && resultType != "complete") {
+		if err := json.Unmarshal(raw, &resultType); err != nil || !slices.Contains([]string{"", "complete", "input_required"}, resultType) {
 			return nil, errProtocol
 		}
 	}

@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,7 @@ import (
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
 
+	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
 	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
@@ -342,7 +344,24 @@ func TestEarlierProtocolVersionGetsElicitationID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"done": true}, result.StructuredContent)
 	require.Equal(t, "https://example.com", got.URL)
-	require.Equal(t, "elicitation-2", got.ElicitationID)
+	require.NotEmpty(t, got.ElicitationID)
+}
+
+func TestEarlierProtocolVersionGetsUniqueElicitationIDs(t *testing.T) {
+	t.Parallel()
+
+	// The upstream uses the same key for both requests.
+	question := `{"resultType":"input_required","inputRequests":{"authorize":{"method":"elicitation/create","params":{"mode":"url","message":"sign in","url":"https://example.com"}}},"_meta":{"io.temporal/resultFormat":"mcp"}}`
+	fake := newFakeClient()
+	fake.replies = map[string][]string{"proxied": {question, question, `{"done":true}`}}
+	ids := map[string]bool{}
+	session := connectLegacyClient(t, fake, func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		ids[req.Params.ElicitationID] = true
+		return &mcp.ElicitResult{Action: "accept"}, nil
+	})
+	_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "proxied"})
+	require.NoError(t, err)
+	require.Len(t, ids, 2)
 }
 
 func TestEarlierProtocolVersionWithoutElicitation(t *testing.T) {
@@ -353,4 +372,152 @@ func TestEarlierProtocolVersionWithoutElicitation(t *testing.T) {
 	_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "asks"})
 	requireRPCError(t, err, mcp.CodeMissingRequiredClientCapabilities, "elicitation.form")
 	require.Equal(t, []string{fake.starts[0].ID}, fake.cancelled)
+}
+
+// upstreamQuestion is the input_required result of an outbound proxy.
+func upstreamQuestion(key, state string) string {
+	return `{"resultType":"input_required","requestState":"` + state + `","inputRequests":{"` + key + `":{"method":"elicitation/create","params":{"mode":"form","message":"` + key + `?"}}},"_meta":{"io.temporal/resultFormat":"mcp"}}`
+}
+
+// newProxyClient returns a fake client whose "proxied" tool asks two questions,
+// each with the result of its own operation, then returns a result.
+func newProxyClient() *fakeClient {
+	fake := newFakeClient()
+	fake.replies = map[string][]string{"proxied": {
+		upstreamQuestion("name", "state-1"), upstreamQuestion("city", "state-2"), `{"done":true}`,
+	}}
+	return fake
+}
+
+func TestCallToolPassesUpstreamQuestions(t *testing.T) {
+	t.Parallel()
+
+	for name, returnTaskAfter := range map[string]time.Duration{"no task": NeverReturnTask, "before the task": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fake := newProxyClient()
+				c := newConnector(fake, Options{ReturnTaskAfter: returnTaskAfter})
+				send := func(state string, responses mcp.InputResponseMap) *mcp.CallToolResult {
+					meta := elicitMeta()
+					caps, _ := meta[mcp.MetaKeyClientCapabilities].(map[string]any)
+					caps["extensions"] = map[string]any{mcpwire.TasksExtension: map[string]any{}}
+					result, err := c.callTool(t.Context(), testPrefix, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+						Meta: meta, Name: "proxied", Arguments: json.RawMessage(`{"x":1}`), RequestState: state, InputResponses: responses,
+					}})
+					require.NoError(t, err)
+					tool, ok := result.(*mcp.CallToolResult)
+					require.True(t, ok)
+					return tool
+				}
+
+				first := send("", nil)
+				require.True(t, first.NeedsInput())
+				require.NotNil(t, first.Content)
+				require.Empty(t, first.Meta)
+				require.Contains(t, first.InputRequests, "name")
+				// The client gets the operation ID, not the state of the upstream.
+				require.Equal(t, fake.starts[0].ID, first.RequestState)
+
+				second := send(first.RequestState, mcp.InputResponseMap{"name": accept("Ada")})
+				require.Contains(t, second.InputRequests, "city")
+				require.Equal(t, fake.starts[1].ID, second.RequestState)
+				done := send(second.RequestState, mcp.InputResponseMap{"city": accept("Paris")})
+				require.Equal(t, map[string]any{"done": true}, done.StructuredContent)
+
+				require.Equal(t, []any{
+					map[string]any{"x": json.Number("1")},
+					map[string]any{"x": json.Number("1"), wire.RetryKey: &wire.Retry{
+						RequestState: "state-1", InputResponses: map[string]wire.ElicitResult{"name": {ElicitResult: accept("Ada")}},
+					}},
+					map[string]any{"x": json.Number("1"), wire.RetryKey: &wire.Retry{
+						RequestState: "state-2", InputResponses: map[string]wire.ElicitResult{"city": {ElicitResult: accept("Paris")}},
+					}},
+				}, fake.inputs)
+				require.Empty(t, fake.cancelled)
+
+				// A retry after the last operation closed returns its result.
+				again := send(fake.starts[2].ID, nil)
+				require.Equal(t, done, again)
+				require.Len(t, fake.starts, 3)
+			})
+		})
+	}
+}
+
+func TestCallToolRejectsInvalidUpstreamRetries(t *testing.T) {
+	t.Parallel()
+
+	fake := newProxyClient()
+	caller := "issuer#alice"
+	c := newConnector(fake, Options{CallerIdentity: func(context.Context) (string, bool) { return caller, true }})
+	first, err := retryCall(t.Context(), c, "proxied", "", nil)
+	require.NoError(t, err)
+
+	_, err = retryCall(t.Context(), c, "proxied", first.RequestState, mcp.InputResponseMap{"name": &mcp.ElicitResult{Action: "ok"}})
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, `unknown action "ok"`)
+	_, err = retryCall(t.Context(), c, "lookup", first.RequestState, nil)
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, "invalid requestState")
+	caller = "issuer#bob"
+	_, err = retryCall(t.Context(), c, "proxied", first.RequestState, nil)
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, "invalid requestState")
+	// A client cannot send its own state to the upstream.
+	_, err = c.callTool(t.Context(), testPrefix, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+		Name: "proxied", Arguments: json.RawMessage(`{"io.temporal/retry":{"requestState":"state-1"}}`),
+	}})
+	requireRPCError(t, err, jsonrpc.CodeInvalidParams, "reserved")
+	require.Len(t, fake.starts, 1)
+}
+
+func TestCallToolChecksCapabilityForUpstreamQuestion(t *testing.T) {
+	t.Parallel()
+
+	fake := newProxyClient()
+	_, err := callWithMeta(t.Context(), newConnector(fake, Options{}), "proxied", mcp.Meta{mcp.MetaKeyProtocolVersion: statelessProtocolVersion})
+	requireRPCError(t, err, mcp.CodeMissingRequiredClientCapabilities, "elicitation.form")
+	require.Empty(t, fake.cancelled)
+}
+
+func TestEarlierProtocolVersionAnswersTheUpstream(t *testing.T) {
+	t.Parallel()
+
+	fake := newProxyClient()
+	var asked []string
+	session := connectLegacyClient(t, fake, func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		asked = append(asked, req.Params.Message)
+		return accept("x"), nil
+	})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "proxied"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"done": true}, result.StructuredContent)
+	require.Equal(t, []string{"name?", "city?"}, asked)
+	require.Equal(t, map[string]any{wire.RetryKey: &wire.Retry{
+		RequestState: "state-2", InputResponses: map[string]wire.ElicitResult{"city": {ElicitResult: accept("x")}},
+	}}, fake.lastInput("proxied"))
+}
+
+func TestEarlierProtocolVersionStopsAnUpstreamThatKeepsAsking(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeClient()
+	fake.results["proxied"] = `{"resultType":"input_required","requestState":"wait","_meta":{"io.temporal/resultFormat":"mcp"}}`
+	session := connectLegacyClient(t, fake, nil)
+	_, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "proxied"})
+	requireRPCError(t, err, jsonrpc.CodeInternalError, "more than 10 times")
+	// The first call, then one call for each round.
+	require.Len(t, fake.starts, 1+maxInputRounds)
+}
+
+func TestGetTaskFailsForUpstreamQuestion(t *testing.T) {
+	t.Parallel()
+
+	fake := newProxyClient()
+	c := newConnector(fake, Options{})
+	first, err := retryCall(t.Context(), c, "proxied", "", nil)
+	require.NoError(t, err)
+	task, err := c.getTask(t.Context(), first.RequestState, nil)
+	require.NoError(t, err)
+	require.Equal(t, mcpwire.TaskFailed, task.Status)
+	require.Nil(t, task.Result)
+	require.Contains(t, task.Error.Message, "asked for input after the connector returned a task")
 }

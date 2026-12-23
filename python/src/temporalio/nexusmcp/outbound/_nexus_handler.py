@@ -49,7 +49,7 @@ from temporalio.nexus import (
     temporal_operation,
 )
 from temporalio.nexus import info as nexus_info
-from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
+from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, RETRY_KEY, is_tool_name
 from temporalio.service import RPCError, RPCStatusCode
 
 from ._config import FailureClassification, Upstream
@@ -175,6 +175,12 @@ async def _start_tool(
             "tool arguments must be a JSON object",
             type=nexusrpc.HandlerErrorType.BAD_REQUEST,
         )
+    call_input = _CallToolInput(tool=name, arguments=dict(arguments))  # pyright: ignore[reportUnknownArgumentType]
+    call_input.retry = call_input.arguments.pop(RETRY_KEY, None)
+    if call_input.retry is not None and not isinstance(call_input.retry, dict):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise nexusrpc.HandlerError(
+            f"invalid {RETRY_KEY}", type=nexusrpc.HandlerErrorType.BAD_REQUEST
+        )
     # Only a cancel request has no request ID. This is a start request.
     assert info.request_id is not None
     activity_id = _activity_id(info.endpoint, info.service, name, info.request_id)
@@ -203,7 +209,7 @@ async def _start_tool(
     try:
         return await client.start_activity(
             call,
-            _CallToolInput(tool=name, arguments=dict(arguments)),  # pyright: ignore[reportUnknownArgumentType]
+            call_input,
             **options,
         )
     except ActivityAlreadyStartedError:
@@ -326,6 +332,8 @@ class _CallToolInput:
 
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict[str, Any])
+    # The inputResponses and requestState for an upstream that asked for input.
+    retry: dict[str, Any] | None = None
 
 
 def call_tool_activity(upstream: Upstream) -> Callable[..., Awaitable[dict[str, Any]]]:
@@ -341,7 +349,7 @@ def call_tool_activity(upstream: Upstream) -> Callable[..., Awaitable[dict[str, 
         try:
             async with _heartbeats():
                 return await call_tool(
-                    upstream, call.tool, call.arguments, _remaining_time()
+                    upstream, call.tool, call.arguments, call.retry, _remaining_time()
                 )
         # Catch all, so an exception group from the MCP client gives its first
         # leaf. Cancellation and non-Exception errors are raised again below.

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,6 +17,9 @@ import (
 )
 
 const (
+	// UpstreamAsk asks two questions with input_required, then returns the
+	// answers. It checks the request state that it gets back.
+	UpstreamAsk = "ask"
 	// UpstreamEcho echoes the message with the kind "upstream".
 	UpstreamEcho = "echo"
 	// UpstreamToolError returns a tool result with isError set.
@@ -51,9 +56,53 @@ func echo(_ context.Context, _ *mcp.CallToolRequest, in contract.Input) (*mcp.Ca
 	return nil, contract.Output{Message: in.Message, Kind: KindUpstream}, nil
 }
 
+// AskOutput is the output of UpstreamAsk.
+type AskOutput struct {
+	Message string `json:"message"`
+	City    string `json:"city"`
+	Seat    string `json:"seat"`
+}
+
+func ask(_ context.Context, req *mcp.CallToolRequest, in contract.Input) (*mcp.CallToolResult, any, error) {
+	question := func(key, state string) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{RequestState: state, InputRequests: mcp.InputRequestMap{key: &mcp.ElicitParams{
+			Mode:    "form",
+			Message: key,
+			RequestedSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{key: map[string]any{"type": "string"}},
+			},
+		}}}, nil, nil
+	}
+	answer := func(key string) (string, error) {
+		response, ok := req.Params.InputResponses[key].(*mcp.ElicitResult)
+		if !ok {
+			return "", fmt.Errorf("no answer for %q", key)
+		}
+		return fmt.Sprint(response.Content[key]), nil
+	}
+	city, hasCity := strings.CutPrefix(req.Params.RequestState, "city=")
+	switch {
+	case req.Params.RequestState == "":
+		return question("city", "asked")
+	case req.Params.RequestState == "asked":
+		city, err := answer("city")
+		if err != nil {
+			return nil, nil, err
+		}
+		return question("seat", "city="+city)
+	case hasCity:
+		seat, err := answer("seat")
+		return nil, AskOutput{Message: in.Message, City: city, Seat: seat}, err
+	default:
+		return nil, nil, fmt.Errorf("unknown request state %q", req.Params.RequestState)
+	}
+}
+
 // StartUpstream serves the upstream MCP server over Streamable HTTP.
 func StartUpstream() *Upstream {
 	server := mcp.NewServer(&mcp.Implementation{Name: "upstream", Version: "v0.0.0"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: UpstreamAsk, Description: "Ask for a city and a seat."}, ask)
 	mcp.AddTool(server, &mcp.Tool{Name: UpstreamEcho, Description: "Echo the message."}, echo)
 	mcp.AddTool(server, &mcp.Tool{Name: UpstreamToolError, Description: "Return a tool error."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in contract.Input) (*mcp.CallToolResult, any, error) {

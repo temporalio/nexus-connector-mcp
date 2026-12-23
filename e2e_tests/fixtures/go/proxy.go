@@ -17,7 +17,13 @@ func StartProxy(c client.Client, taskQueue, service, upstreamURL string) (func()
 		Upstreams: []outbound.Upstream{{
 			Service: service,
 			ClientFactory: func(ctx context.Context) (*mcp.ClientSession, error) {
-				client := mcp.NewClient(&mcp.Implementation{Name: "e2e-proxy", Version: "v0.0.0"}, nil)
+				client := mcp.NewClient(&mcp.Implementation{Name: "e2e-proxy", Version: "v0.0.0"}, &mcp.ClientOptions{
+					Capabilities: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapabilities{
+						Form: &mcp.FormElicitationCapabilities{},
+						URL:  &mcp.URLElicitationCapabilities{},
+					}},
+					MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+				})
 				return client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: upstreamURL}, nil)
 			},
 		}},

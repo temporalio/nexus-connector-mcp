@@ -46,6 +46,15 @@ connector and the Workflow client wrap that data in a new MCP tool result.
 RESULT_FORMAT_MCP = "mcp"
 """The value of :data:`RESULT_FORMAT_KEY` for an MCP tool result."""
 
+RETRY_KEY = "io.temporal/retry"
+"""The tool argument that continues an upstream call that asked for input.
+
+The inbound connector adds it when it calls a tool of the outbound proxy again
+with the answers of the client. Its value is an object with the
+``inputResponses`` and ``requestState`` for the upstream. The proxy removes it
+from the arguments.
+"""
+
 
 def is_tool_name(name: str) -> bool:
     """Report whether name can be a tool name.

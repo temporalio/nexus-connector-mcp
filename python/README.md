@@ -99,7 +99,7 @@ class AgentWorkflow:
 
 - `list_tools` returns `list[mcp.types.Tool]`.
 - `call_tool` returns `mcp.types.CallToolResult`. A failed operation returns a result with
-  `is_error` set.
+  `is_error` set. So does a tool of an outbound proxy that asks for input.
 - The Workflow waits for each operation durably. Workflow cancellation cancels the operation.
 - `nexus_operation_config` sets the Nexus operation options, such as timeouts. Pass it to the
   constructor for all operations, or to `list_tools` and `call_tool` for one call. A call option
@@ -163,6 +163,35 @@ The names `list_tools`, `get_input_requests`, and `provide_input`, and names tha
 `__temporal_`, are reserved. If an upstream tool has a reserved name, the proxy rejects the whole tool
 list of that upstream.
 
+### Let the upstream ask for input
+
+Pass `forward_elicitation` to the MCP client of `client_factory`:
+
+```python
+from temporalio.nexusmcp.outbound import Upstream, forward_elicitation
+
+Upstream(
+    service="github",
+    client_factory=lambda: Client(
+        "https://api.example.com/mcp", elicitation_callback=forward_elicitation
+    ),
+)
+```
+
+The proxy returns the request of the upstream as the result of the tool call. The Activity completes
+and does not wait for the user. The connector gives the request to the MCP client, and calls the tool
+again with the answer in a new Activity.
+
+- The upstream must use MCP `2026-07-28` or later.
+- The proxy passes on only elicitation. The MCP client cannot also use `sampling_callback` or
+  `list_roots_callback`.
+- The upstream can ask any caller of the proxy. An MCP client that does not support elicitation gets the
+  error `-32021`.
+- A client with a task cannot answer. See [Ask for input](../go/README.md#ask-for-input) in the Go
+  README.
+- `NexusMCPClient` cannot answer. The call returns a tool error.
+- The MCP client cannot have an extension that claims tool results. The call then fails.
+
 ### Upstream options
 
 | Field | Purpose |
@@ -173,7 +202,8 @@ list of that upstream.
 | `classify_error` | Overrides the failure classification. |
 
 The proxy calls `client_factory` once for each discovery and each Activity attempt. The credentials
-stay in the Worker, because the Activity input holds only the tool name and arguments.
+stay in the Worker. The Activity input holds only the tool name and arguments. After a request of the
+upstream, it also holds the answers of the user and the `requestState` of the upstream.
 
 The OAuth samples connect to an upstream that requires OAuth. The Worker gets tokens with the client
 credentials grant:

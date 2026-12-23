@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"go.temporal.io/sdk/client"
 
 	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
+	"go.temporal.io/nexus-mcp/internal/wire"
 )
 
 const (
@@ -21,6 +23,10 @@ const (
 	// the time doubles from the first to the second.
 	minInputPoll = time.Second
 	maxInputPoll = 5 * time.Second
+	// maxInputRounds limits how often one tools/call answers the upstream of
+	// an outbound proxy. An upstream can ask again without a new question for
+	// the user, so the user does not stop the loop.
+	maxInputRounds = 10
 )
 
 // errOtherTool reports a requestState whose operation runs another tool.
@@ -73,13 +79,6 @@ func (c *connector) elicit(ctx context.Context, h client.NexusOperationHandle, s
 	key := slices.Min(slices.Collect(maps.Keys(requests)))
 	// CheckInputRequests accepts only elicitations.
 	params, _ := requests[key].(*mcp.ElicitParams)
-	if params.Mode == "url" && params.ElicitationID == "" {
-		// MCP 2025-11-25 requires this ID. MCP 2026-07-28 removed it, so the
-		// Workflow does not set it.
-		withID := *params
-		withID.ElicitationID = key
-		params = &withID
-	}
 	askCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	waited := make(chan error, 1)
@@ -93,21 +92,56 @@ func (c *connector) elicit(ctx context.Context, h client.NexusOperationHandle, s
 		}
 		waited <- err
 	}()
-	answer, err := session.Elicit(askCtx, params)
+	answer, err := ask(askCtx, session, key, params)
 	cancel()
 	if waitErr := <-waited; waitErr == nil {
 		return out, true, nil
 	}
 	if err != nil {
-		// Do not wrap err. An error code of the client is not an error code of
-		// this server.
-		return outcome{}, false, fmt.Errorf("input request %q: %s", key, err.Error())
+		return outcome{}, false, err
 	}
 	state, err := c.ops.describe(ctx, h.GetID())
 	if err != nil {
 		return outcome{}, false, err
 	}
 	return outcome{}, false, c.provideInput(ctx, state, mcp.InputResponseMap{key: answer})
+}
+
+// ask sends the input request params to the client and returns the answer. key
+// is the key of the request.
+func ask(ctx context.Context, session *mcp.ServerSession, key string, params *mcp.ElicitParams) (*mcp.ElicitResult, error) {
+	if params.Mode == "url" && params.ElicitationID == "" {
+		// MCP 2025-11-25 requires a unique ID. MCP 2026-07-28 removed it, so
+		// the tool does not set it. An upstream can use the same key again for
+		// another request, so the key is not a unique ID.
+		withID := *params
+		withID.ElicitationID = rand.Text()
+		params = &withID
+	}
+	answer, err := session.Elicit(ctx, params)
+	if err != nil {
+		// Do not wrap err. An error code of the client is not an error code of
+		// this server.
+		return nil, fmt.Errorf("input request %q: %s", key, err.Error())
+	}
+	return answer, nil
+}
+
+// answerUpstream sends the input requests of question to the client as
+// elicitation/create, one at a time. question is the input_required result of
+// an outbound proxy. It returns the retry of the upstream call.
+func answerUpstream(ctx context.Context, session *mcp.ServerSession, question *mcp.CallToolResult) (*wire.Retry, error) {
+	retry := &wire.Retry{InputResponses: map[string]wire.ElicitResult{}, RequestState: question.RequestState}
+	for _, key := range slices.Sorted(maps.Keys(question.InputRequests)) {
+		// CheckInputRequests accepts only elicitations.
+		params, _ := question.InputRequests[key].(*mcp.ElicitParams)
+		answer, err := ask(ctx, session, key, params)
+		if err != nil {
+			return nil, err
+		}
+		retry.InputResponses[key] = wire.ElicitResult{ElicitResult: answer}
+	}
+	return retry, nil
 }
 
 // inputRequired returns the tools/call result that asks the client for input.
@@ -122,13 +156,17 @@ func (c *connector) inputRequired(ctx context.Context, h client.NexusOperationHa
 	return &mcp.CallToolResult{Content: []mcp.Content{}, InputRequests: requests, RequestState: h.GetID()}, nil
 }
 
-// resumeTool continues the operation of an earlier tools/call that returned
-// input requests. It sends the input responses and returns the operation. The
-// operation keeps the arguments of the first tools/call.
+// resumeTool continues an earlier tools/call that returned input requests. It
+// sends the input responses and returns the operation to wait for.
+//   - A Workflow run asked: the operation still runs. It gets the responses and
+//     keeps the arguments of the first tools/call.
+//   - The upstream of an outbound proxy asked: the operation is closed, and its
+//     result holds the request state of the upstream. start starts a new
+//     operation, which calls the upstream again.
 //
 // The client controls the request state. It must be the ID of an operation
 // that belongs to the caller and runs the tool of this request.
-func (c *connector) resumeTool(ctx context.Context, r *route, operation string, params *mcp.CallToolParamsRaw) (client.NexusOperationHandle, error) {
+func (c *connector) resumeTool(ctx context.Context, r *route, operation string, params *mcp.CallToolParamsRaw, start func(*wire.Retry) (client.NexusOperationHandle, error)) (client.NexusOperationHandle, error) {
 	id := params.RequestState
 	// The client gets the same error for all causes, so a caller cannot learn
 	// which IDs exist.
@@ -149,6 +187,28 @@ func (c *connector) resumeTool(ctx context.Context, r *route, operation string, 
 	}
 	if err != nil {
 		return nil, rpcError(err)
+	}
+	if state.status == opClosed {
+		out, err := wait(ctx, h, 0)
+		if err != nil {
+			return nil, rpcError(err)
+		}
+		question := toCallToolResult(out)
+		if !question.NeedsInput() {
+			return h, nil
+		}
+		answers, err := elicitResults(params.InputResponses)
+		if err != nil {
+			return nil, err
+		}
+		retry := &wire.Retry{InputResponses: map[string]wire.ElicitResult{}, RequestState: question.RequestState}
+		for key, answer := range answers {
+			retry.InputResponses[key] = wire.ElicitResult{ElicitResult: answer}
+		}
+		if h, err = start(retry); err != nil {
+			return nil, rpcError(err)
+		}
+		return h, nil
 	}
 	err = c.provideInput(ctx, state, params.InputResponses)
 	if err == nil {

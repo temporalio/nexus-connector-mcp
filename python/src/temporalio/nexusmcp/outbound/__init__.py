@@ -14,6 +14,7 @@ Each service has two handlers:
 """
 
 from ._config import ClientFactory, FailureClassification, Options, Upstream
+from ._mcp_client import forward_elicitation
 from ._plugin import MCPProxyPlugin
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "MCPProxyPlugin",
     "Options",
     "Upstream",
+    "forward_elicitation",
 ]
