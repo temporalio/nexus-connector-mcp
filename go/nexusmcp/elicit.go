@@ -34,9 +34,9 @@ const (
 // Elicitor asks the MCP client for input from Workflow code. A tool backed by
 // a Workflow run creates one Elicitor with NewElicitor, then calls Elicit.
 //
-// While a request is pending, the connector reports the task as
-// input_required. The client answers with tasks/update, and Elicit returns
-// the answer. Only clients that declare the MCP tasks extension can answer.
+// While a request is pending, the connector answers tools/call, or tasks/get
+// for a task, with input_required. The client sends the answer with a new
+// tools/call or with tasks/update, and Elicit returns it.
 type Elicitor struct {
 	pending   mcp.InputRequestMap
 	responses map[string]*mcp.ElicitResult
@@ -94,7 +94,8 @@ func NewElicitor(ctx workflow.Context) (*Elicitor, error) {
 
 // Elicit asks the MCP client for input and waits for the answer. The result
 // action is "accept", "decline", or "cancel". Content holds the input when
-// the action is "accept".
+// the action is "accept". A client can go away without an answer, so limit the
+// wait: cancel ctx after a timer, or set a Workflow timeout.
 //
 // In form mode, MCP allows only a flat object schema. Each property is a
 // string, a number, an integer, a boolean, or an array of enum values. Elicit

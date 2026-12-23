@@ -10,13 +10,14 @@ LIST_TOOLS_OPERATION = "list_tools"
 GET_INPUT_REQUESTS_OPERATION = "get_input_requests"
 """Returns the pending input requests of the Workflow run behind an operation.
 
-The inbound connector calls it for ``tasks/get``.
+The inbound connector calls it for ``tools/call`` and ``tasks/get``.
 """
 
 PROVIDE_INPUT_OPERATION = "provide_input"
 """Sends input responses to the Workflow run behind an operation.
 
-The inbound connector calls it for ``tasks/update``.
+The inbound connector calls it for ``tools/call`` and
+``tasks/update``.
 """
 
 RESERVED_OPERATIONS = (

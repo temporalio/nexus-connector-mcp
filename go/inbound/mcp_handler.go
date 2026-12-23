@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.temporal.io/sdk/client"
 
 	"go.temporal.io/nexus-mcp/inbound/internal/mcpwire"
 	"go.temporal.io/nexus-mcp/internal/wire"
@@ -352,6 +353,8 @@ func checkTools(svc string, raw []byte) ([]*mcp.Tool, error) {
 	return tools, nil
 }
 
+// callTool runs a tool as a Nexus operation. A request with a requestState
+// continues the operation of an earlier call.
 func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallToolRequest) (mcp.Result, error) {
 	args := map[string]any{}
 	if len(req.Params.Arguments) > 0 {
@@ -367,8 +370,12 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 	if err != nil {
 		return nil, err
 	}
-	h, err := r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, args, 0)
-	if err != nil {
+	var h client.NexusOperationHandle
+	if req.Params.RequestState != "" {
+		if h, err = c.resumeTool(ctx, r, operation, req.Params); err != nil {
+			return nil, err
+		}
+	} else if h, err = r.nexus.start(ctx, c.operationID(ctx, r, prefix, operation), operation, args, 0); err != nil {
 		return mcpwire.Error(err.Error()), nil
 	}
 
@@ -378,26 +385,49 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 	if tasks && c.opts.ReturnTaskAfter == 0 {
 		return mcpwire.NewCreateTaskResult(h.GetID()), nil
 	}
-	var budget time.Duration
-	if tasks {
-		budget = c.opts.ReturnTaskAfter
+	var out outcome
+	var requests mcp.InputRequestMap
+	switch {
+	case tasks:
+		// If the tool asks for input, tasks/get returns the requests.
+		out, err = wait(ctx, h, c.opts.ReturnTaskAfter)
+	case usesInputRequired(req):
+		out, requests, err = c.waitOrAsk(ctx, h)
+	default:
+		out, err = c.waitAndElicit(ctx, h, req)
 	}
-	out, err := wait(ctx, h, budget)
 	if ctx.Err() != nil {
-		// The caller cancelled the tool call, so cancel the operation.
-		if cancelErr := cancelOperation(ctx, h, "cancelled by MCP client"); cancelErr != nil {
-			c.opts.Logger.Warn("could not cancel Nexus operation", "operation_id", h.GetID(), "error", cancelErr)
-		}
+		c.cancelCall(ctx, h, "cancelled by MCP client")
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+		return nil, rpcError(err)
+	}
+	if len(requests) > 0 {
+		return c.inputRequired(ctx, h, req.ClientCapabilities(), requests)
 	}
 	if out.running {
 		// The operation keeps running. The client reads it with tasks/get.
 		return mcpwire.NewCreateTaskResult(h.GetID()), nil
 	}
 	return toCallToolResult(out), nil
+}
+
+// cancelCall cancels the operation of a tools/call that ends without its
+// result.
+func (c *connector) cancelCall(ctx context.Context, h client.NexusOperationHandle, reason string) {
+	if err := cancelOperation(ctx, h, reason); err != nil {
+		c.opts.Logger.Warn("could not cancel Nexus operation", "operation_id", h.GetID(), "error", err)
+	}
+}
+
+// rpcError returns err if it is a JSON-RPC error, and an internal error with
+// its message otherwise.
+func rpcError(err error) error {
+	if rpcErr, ok := errors.AsType[*jsonrpc.Error](err); ok {
+		return rpcErr
+	}
+	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
 }
 
 // unknownTool answers tools/call for a tool that no service lists.

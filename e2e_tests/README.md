@@ -75,7 +75,7 @@ Subprocess fixtures:
 | `handler_kinds_test.go` | `TestHandlerKinds` | `go-mcp` × each handler | Each operation kind: sync, Workflow run and start, Activity, Update, sync Temporal operation, renamed operation. |
 | | `TestCustomAsyncHandler` | MCP tasks client × each handler | A custom async handler returns a working task. |
 | `inbound_modes_test.go` | `TestToolCall…`, `TestReturnTask…`, `TestTaskCancel…`, `TestClientCancel…`, `TestUnknownTool…` | MCP tasks client × Go handler. `TestUnknownToolFromMCPClient`: `go-mcp` × each handler. | Tasks, the wait budget, cancellation, unknown tools. |
-| `elicitation_test.go` | `TestElicitation…`, `TestTaskUpdateWith…` | MCP tasks client × the `elicit` service of the Go handler | A task asks for input, `tasks/update` answers, and the tool returns the answer. Invalid responses fail. Responses that no request waits for are acknowledged. |
+| `elicitation_test.go` | `TestElicitation…`, `TestTaskUpdateWith…` | MCP tasks client and Go MCP client × the `elicit` service of the Go handler | A tool asks for input, the client answers with `tasks/update`, a new `tools/call`, or an `elicitation/create` response, and the tool returns the answer. Invalid responses fail. Responses that no request waits for are acknowledged. |
 | `cross_language_test.go` | `TestCrossLanguage` | Each caller × each handler | Sync, Workflow run, failure. |
 | | `TestDuplicateToolNames` | `python`, `typescript` × `tool-lists` | A duplicate tool name fails the caller with a non-retryable error. |
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |

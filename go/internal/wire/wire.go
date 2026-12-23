@@ -16,10 +16,11 @@ const (
 	ListToolsOperation = "list_tools"
 	// GetInputRequestsOperation returns the pending input requests of the
 	// Workflow run that backs an operation. The inbound connector calls it for
-	// tasks/get.
+	// tools/call and tasks/get.
 	GetInputRequestsOperation = "get_input_requests"
 	// ProvideInputOperation delivers input responses to the Workflow run that
-	// backs an operation. The inbound connector calls it for tasks/update.
+	// backs an operation. The inbound connector calls it for
+	// tools/call and tasks/update.
 	ProvideInputOperation = "provide_input"
 	// ReservedPrefix starts operation and service names that Temporal
 	// reserves.

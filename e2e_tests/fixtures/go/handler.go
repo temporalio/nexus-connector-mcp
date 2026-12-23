@@ -104,11 +104,14 @@ func ElicitTwiceWorkflow(ctx workflow.Context, in contract.Input) (ElicitOutput,
 	return out, err
 }
 
+// ElicitWorkflowID returns the ID of the ElicitWorkflow run that asks message.
+func ElicitWorkflowID(message string) string { return "elicit-" + message }
+
 // newElicitService returns ElicitService.
 func newElicitService() (*nexus.Service, error) {
 	ask := temporalnexus.NewWorkflowRunOperation(ElicitTool, ElicitWorkflow,
-		func(_ context.Context, _ contract.Input, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
-			return client.StartWorkflowOptions{ID: opts.RequestID}, nil
+		func(_ context.Context, in contract.Input, _ nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+			return client.StartWorkflowOptions{ID: ElicitWorkflowID(in.Message)}, nil
 		})
 	askTwice := temporalnexus.NewWorkflowRunOperation(ElicitTwiceTool, ElicitTwiceWorkflow,
 		func(_ context.Context, _ contract.Input, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {

@@ -95,7 +95,7 @@ func main() {
 | MCP method | Nexus |
 | --- | --- |
 | `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
-| `tools/call` | Starts the operation of the tool on its service and waits for its result. |
+| `tools/call` | Starts the operation of the tool on its service and waits for its result. While a Workflow run of the operation runs, it also runs `get_input_requests`, and `provide_input` to send answers. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. While a Workflow run of the operation runs, it also runs `get_input_requests`. |
 | `tasks/update` | Runs `provide_input` to send answers to the Workflow run. |
 | `tasks/cancel` | Cancels the operation. |
@@ -164,9 +164,9 @@ is the Nexus operation ID. `ReturnTaskAfter` sets when the connector returns the
 | --- | --- |
 | `0` (default) | Return a task right after the operation starts. |
 | Positive | Wait up to this duration. Return the result if it is ready, otherwise a task. |
-| `inbound.NeverReturnTask` | Always wait for the result. |
+| `inbound.NeverReturnTask` | Never return a task. |
 
-A client without the tasks extension waits for the result.
+Without a task, `tools/call` returns when the operation completes or when the tool asks for input.
 
 ### Ask for input
 
@@ -191,7 +191,7 @@ func BookFlight(ctx workflow.Context, in BookInput) (BookOutput, error) {
 		return BookOutput{}, err
 	}
 	// The action is "accept", "decline", or "cancel". The connector does not
-	// check the content against the schema.
+	// always check the content against the schema.
 	seat, ok := answer.Content["seat"].(string)
 	if answer.Action != "accept" || !ok {
 		return BookOutput{}, temporal.NewApplicationError("no seat selected", "NoSeat")
@@ -204,26 +204,40 @@ func BookFlight(ctx workflow.Context, in BookInput) (BookOutput, error) {
 properties. `Elicit` returns an error for another property type or an unknown string format. It does
 not check enum entries or default values.
 
-While a request is pending, `tasks/get` returns the status `input_required` with the request in
-`inputRequests`. The client answers with `tasks/update`, and `Elicit` returns the answer. The
-connector reads and answers the requests through the `get_input_requests` and `provide_input`
+The client answers in one of these ways:
+
+| Client | How it gets the request | How it answers |
+| --- | --- | --- |
+| Has a task | `tasks/get` returns the status `input_required` | `tasks/update` |
+| MCP `2026-07-28` or later, no task | `tools/call` returns `input_required` | It sends `tools/call` again with the answer and the `requestState` |
+| Earlier MCP version | The connector sends `elicitation/create` during `tools/call` | It responds to that request |
+
+- An earlier MCP version needs a stateful connection, such as stdio or an HTTP handler with
+  `Stateless: false`. That HTTP handler does not serve MCP `2026-07-28`, so clients use an earlier
+  version with it, without tasks.
+- A client on an earlier MCP version gets one request at a time. It gets the next one after it
+  answers, also when the Workflow no longer waits for the first. If the answer does not match the
+  schema, the call fails and the connector cancels the operation.
+- If the client does not declare the elicitation mode of the request, it gets the error `-32021`.
+  Without a task, the connector also cancels the operation.
+- A client can go away without an answer, or cancel the second `tools/call` before the connector
+  reads it. The Workflow then still waits. Set a Workflow timeout, or cancel the context of `Elicit`
+  after a timer.
+- The operation must start its own Workflow run. Sync operations, operations backed only by an
+  Activity, and operations that use a running Workflow, such as an Update, cannot ask for input.
+
+The connector reads and answers the requests through the `get_input_requests` and `provide_input`
 operations that `nexusmcp.Register` adds. `get_input_requests` can take up to 3 seconds, and
-`provide_input` up to 10 seconds.
-
-Only a client that has a task can answer. A client without the tasks extension has none, and
-`inbound.NeverReturnTask` disables tasks. If the client does not declare the elicitation mode of the
-request, `tasks/get` returns the error `-32021`.
-
-The operation must start its own Workflow run. Sync operations, operations backed only by an
-Activity, and operations that use a running Workflow, such as an Update, cannot ask for input.
+`provide_input` up to 10 seconds. During a `tools/call` without a task, the connector reads the
+requests of a Workflow run every 1 to 5 seconds. Each read is a Nexus operation.
 
 ### Authentication
 
 Add authentication, TLS, and rate limiting with your own HTTP middleware around the handler.
 
-The connector binds each task to the caller identity. Only the same caller can read or cancel the
-task. Without an identity, any caller with the task ID can read or cancel it. By default, the
-identity is `TokenInfo.UserID` from the MCP SDK
+The connector binds each task and each `requestState` to the caller identity. Only the same caller
+can read, answer, or cancel the operation. Without an identity, any caller with the task ID or the
+`requestState` can do so. By default, the identity is `TokenInfo.UserID` from the MCP SDK
 [`auth`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk/auth) middleware. Set
 `CallerIdentity` to read the identity from other middleware.
 
