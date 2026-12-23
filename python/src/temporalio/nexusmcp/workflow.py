@@ -155,10 +155,43 @@ class NexusMCPClient:
         self._cached_read = self._last_read
 
     async def _read_tools(self, config: NexusOperationConfig) -> dict[str, types.Tool]:
-        """Run list_tools, check the result, and cache it. Return the tools by name."""
+        """Run list_tools for each page, and check and cache the tools.
+
+        config applies to each operation.
+
+        Returns:
+            The tools of all pages, by name.
+        """
         self._last_read += 1
         read = self._last_read
-        value = await self._execute(LIST_TOOLS_OPERATION, None, config)
+        tools: dict[str, types.Tool] = {}
+        # The first page needs no input.
+        cursor: str | None = None
+        # A cursor that repeats would make the loop read pages forever.
+        seen_cursors: set[str] = set()
+        while True:
+            cursor = await self._read_page(cursor, tools, config)
+            if cursor is None:
+                break
+            if cursor in seen_cursors:
+                raise ApplicationError(
+                    f"Service {self._service!r} returned cursor {cursor!r} more than once",
+                    non_retryable=True,
+                )
+            seen_cursors.add(cursor)
+        if read > self._cached_read:
+            self._tools, self._cached_read = tools, read
+        return tools
+
+    async def _read_page(
+        self,
+        cursor: str | None,
+        tools: dict[str, types.Tool],
+        config: NexusOperationConfig,
+    ) -> str | None:
+        """Run list_tools for one page and add its tools. Return the next cursor."""
+        argument = None if cursor is None else {"cursor": cursor}
+        value = await self._execute(LIST_TOOLS_OPERATION, argument, config)
         try:
             manifest = types.ListToolsResult.model_validate(value)
         except pydantic.ValidationError as exc:
@@ -166,7 +199,6 @@ class NexusMCPClient:
                 f"Service {self._service!r} returned an invalid tool list: {exc}",
                 non_retryable=True,
             ) from None
-        tools: dict[str, types.Tool] = {}
         for tool in manifest.tools:
             if not tool.name.strip():
                 raise ApplicationError(
@@ -184,9 +216,7 @@ class NexusMCPClient:
                     non_retryable=True,
                 )
             tools[tool.name] = tool
-        if read > self._cached_read:
-            self._tools, self._cached_read = tools, read
-        return tools
+        return manifest.next_cursor
 
     async def call_tool(
         self,

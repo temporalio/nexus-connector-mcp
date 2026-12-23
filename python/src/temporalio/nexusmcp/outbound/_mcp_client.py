@@ -83,7 +83,8 @@ async def _read_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
                     mode="json", by_alias=True, exclude_none=True
                 )
             cursor = page.next_cursor
-            if not cursor:
+            # An empty string is a valid cursor.
+            if cursor is None:
                 return tools
             if cursor in seen_cursors:
                 raise InvalidToolListError(

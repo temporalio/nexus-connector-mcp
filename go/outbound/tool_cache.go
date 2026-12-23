@@ -26,6 +26,11 @@ const (
 	// is a last successful list to serve. It is shorter than the deadline of a
 	// Nexus request, which is about 10 seconds.
 	discoveryWait = 5 * time.Second
+	// maxPagesAge is the longest time that the later pages of list_tools come
+	// from the list that listTools returned, without a discovery. Another Worker
+	// can serve the first page, and a list that this Worker returned long ago can
+	// differ from the list of that Worker.
+	maxPagesAge = 30 * time.Second
 )
 
 var (
@@ -59,7 +64,11 @@ type toolCache struct {
 	// hence using this tools list.
 	tools []*mcp.Tool
 	// nameToTools maps each tool name to its entry in tools.
-	nameToTools     map[string]*mcp.Tool
+	nameToTools map[string]*mcp.Tool
+	// listedAt is the last time that listTools returned the tools. It also
+	// counts when discovery failed, so that each later page does not wait for
+	// an upstream that is down.
+	listedAt        time.Time
 	nextDiscoveryAt time.Time
 	backoff         time.Duration
 	// invalid is true when the last discovery got an invalid tool list. A
@@ -196,12 +205,24 @@ func (c *toolCache) listTools(ctx context.Context, logger log.Logger) ([]*mcp.To
 	if _, err := c.refresh(waitCtx, logger); err != nil && waitCtx.Err() != nil && ctx.Err() == nil {
 		logger.Warn("the discovery of upstream MCP tools is slow; using the last successful tool list", "service", c.upstream.Service)
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.tools == nil {
 		return nil, c.discoveryError()
 	}
+	c.listedAt = time.Now()
 	return c.tools, nil
+}
+
+// recentToolsWith returns the last successful tool list if it has the named tool
+// and listTools returned within maxPagesAge. Otherwise it returns nil.
+func (c *toolCache) recentToolsWith(name string) []*mcp.Tool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.nameToTools[name] == nil || time.Since(c.listedAt) > maxPagesAge {
+		return nil
+	}
+	return c.tools
 }
 
 // discoveryError returns errToolListInvalid if the last discovery got an

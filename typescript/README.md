@@ -60,6 +60,8 @@ Register `weatherHandler` on a Worker with `nexusServices` as usual.
 - The input schema must describe an object. Omit `outputSchema` for text outputs.
 - Sync and async operations work, such as Workflow, Activity, and Update operations.
 - `list_tools` lists only the operations wrapped in `tool`.
+- `list_tools` returns pages of about 512 KB, because Temporal limits the payload size. If the result
+  has a `nextCursor`, the input `{ cursor: nextCursor }` returns the next page.
 - `tool` also takes `title`, `annotations`, and `meta`.
 - `service` adds `list_tools` to the service definition, for typed callers of `list_tools`.
 
@@ -83,9 +85,10 @@ export async function agentWorkflow(city: string): Promise<void> {
 }
 ```
 
-- `listTools` returns `Tool[]` from `@modelcontextprotocol/sdk`. The client caches the list in Workflow
-  state, with no time limit. `invalidateToolsCache` clears it. Set `cacheToolsList: false` to run the
-  operation on each `listTools`.
+- `listTools` returns the tools of all pages as `Tool[]` from `@modelcontextprotocol/sdk`. Each page is
+  one Nexus operation.
+- The client caches the list in Workflow state, with no time limit. `invalidateToolsCache` clears it.
+  Set `cacheToolsList: false` to run the operation on each `listTools`.
 - `callTool` returns a `CallToolResult`. A failed operation returns a result with `isError` set.
 - `callTool` runs only the operations that `list_tools` returns. It checks the name against the last
   list, and runs `list_tools` once if the name is not there. A name that is still not listed returns

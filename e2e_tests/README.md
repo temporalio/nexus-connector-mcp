@@ -78,6 +78,7 @@ Subprocess fixtures:
 | | `TestUnlistedOperation` | Each caller × `tool-lists` | An operation that `list_tools` does not return cannot be called. |
 | `cross_language_test.go` | `TestCrossLanguage` | Each caller × each handler | Sync, Workflow run, failure. |
 | | `TestDuplicateToolNames` | `python`, `typescript` × `tool-lists` | A duplicate tool name fails the caller with a non-retryable error. |
+| `large_tool_list_test.go` | `TestLargeToolList` | Each caller × each handler and each proxy | A tool list of about 3 MB, in pages. |
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
 | `operation_options_test.go` | `TestNexusOperationOptions`, `TestNexusOperationTimeout` | `python`, `typescript` × Go handler | Operation timeouts in the caller history. A timeout gives a tool error. |
 | `outbound_test.go` | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestOutboundInvalidToolList` | Each caller × each proxy | Result, tool error, JSON-RPC error, unknown tool. HTTP 401 and 503, and invalid tool lists, fail with no retries. |
@@ -90,9 +91,10 @@ Each Worker has a task queue and the Nexus endpoint `e2e-<task queue>`.
 
 | Task queue | Worker | Used by |
 | --- | --- | --- |
-| `contract-<lang>` | Handler of `<lang>` for the contract service | Most tests |
+| `contract-<lang>` | Handler of `<lang>` for the contract service and the `large` service | Most tests |
 | `proxy-<lang>` | Proxy of `<lang>` for the shared upstream | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestMultipleServices` |
 | `proxy-<lang>-<list>` | Proxy for an upstream with an invalid list: `reserved` or `duplicate` | `TestOutboundInvalidToolList` |
+| `proxy-<lang>-large` | Proxy for an upstream with 3,000 tools | `TestLargeToolList` |
 | `proxy-<lang>-new-upstream` | Proxy with its own upstream | `TestOutboundToolNewUpstream` |
 | `tool-lists` | Go services with special tool lists | `TestDuplicateToolNames`, `TestUnlistedOperation`, `multiple_services_test.go` |
 | `slow-tools` | Go service with a slow `list_tools` | `TestListCancelledWithUncomparableCause` |

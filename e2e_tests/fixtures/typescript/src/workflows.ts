@@ -1,6 +1,10 @@
 /** Workflows of the e2e fixtures. */
 
 import { condition, defineUpdate, setHandler, sleep } from '@temporalio/workflow';
+// Workflow code can import the service definition, which uses this module. The
+// import fails the Workflow bundle if the module needs a Node.js module.
+// eslint-disable-next-line import/no-unassigned-import
+import '@temporalio/nexus-mcp';
 import { NexusMCPClient, type NexusOperationOptions } from '@temporalio/nexus-mcp/workflow';
 import type { Input, Output } from './contract';
 

@@ -41,6 +41,8 @@ const ToolListSchema = z.object({
       inputSchema: z.looseObject({ type: z.literal('object') }),
     }),
   ),
+  // Go and Python also read null as the last page.
+  nextCursor: z.string().nullish(),
 });
 
 const NEXUS_OPERATION_OPTION_KEYS = [
@@ -162,10 +164,42 @@ export class NexusMCPClient {
     this.cachedRead = this.lastRead;
   }
 
-  /** Run list_tools, check the result, and cache it. Return the tools by name. */
+  /**
+   * Run list_tools for each page, and check and cache the tools. options apply to
+   * each operation. Return the tools of all pages, by name.
+   */
   private async readTools(options: NexusOperationOptions): Promise<ReadonlyMap<string, Tool>> {
     const read = ++this.lastRead;
-    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, null, options));
+    const tools = new Map<string, Tool>();
+    // The first page needs no input.
+    let cursor: string | undefined;
+    // A cursor that repeats would make the loop read pages forever.
+    const seenCursors = new Set<string>();
+    for (;;) {
+      cursor = await this.readPage(cursor, tools, options);
+      if (cursor === undefined) {
+        break;
+      }
+      if (seenCursors.has(cursor)) {
+        throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned cursor "${cursor}" more than once`);
+      }
+      seenCursors.add(cursor);
+    }
+    if (read > this.cachedRead) {
+      this.tools = tools;
+      this.cachedRead = read;
+    }
+    return tools;
+  }
+
+  /** Run list_tools for one page and add its tools. Return the next cursor. */
+  private async readPage(
+    cursor: string | undefined,
+    tools: Map<string, Tool>,
+    options: NexusOperationOptions,
+  ): Promise<string | undefined> {
+    const input = cursor === undefined ? null : { cursor };
+    const parsed = ToolListSchema.safeParse(await this.execute(LIST_TOOLS_OPERATION, input, options));
     if (!parsed.success) {
       throw ApplicationFailure.nonRetryable(
         `Service "${this.service}" returned an invalid tool list: ${parsed.error.message}`,
@@ -173,7 +207,6 @@ export class NexusMCPClient {
     }
     // ToolListSchema is looser than the SDK Tool type. It checks the fields that
     // callers read.
-    const tools = new Map<string, Tool>();
     for (const tool of parsed.data.tools as Tool[]) {
       if (!tool.name.trim()) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned a tool without a name`);
@@ -188,11 +221,7 @@ export class NexusMCPClient {
       }
       tools.set(tool.name, tool);
     }
-    if (read > this.cachedRead) {
-      this.tools = tools;
-      this.cachedRead = read;
-    }
-    return tools;
+    return parsed.data.nextCursor ?? undefined;
   }
 
   /**

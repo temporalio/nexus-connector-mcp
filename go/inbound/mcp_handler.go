@@ -85,7 +85,11 @@ func newServer(c *connector) (*mcp.Server, error) {
 			ctx = context.WithValue(ctx, requestExtraKey{}, req.GetExtra())
 			switch method {
 			case "tools/list":
-				return c.listTools(ctx, operationIDPrefix(req))
+				var cursor string
+				if listReq, ok := req.(*mcp.ListToolsRequest); ok && listReq.Params != nil {
+					cursor = listReq.Params.Cursor
+				}
+				return c.listTools(ctx, operationIDPrefix(req), cursor)
 			case "tools/call":
 				callReq, ok := req.(*mcp.CallToolRequest)
 				if !ok {
@@ -114,15 +118,15 @@ func operationID(r *route, prefix, operation, owner string) string {
 	return newOperationID(strings.Join([]string{prefix, r.service.Name, r.service.Endpoint, operation}, "-"), owner)
 }
 
-// listTools returns the merged tool list of all services.
-func (c *connector) listTools(ctx context.Context, prefix string) (*mcp.ListToolsResult, error) {
+// listTools returns the page of the merged tool list after cursor.
+func (c *connector) listTools(ctx context.Context, prefix, cursor string) (*mcp.ListToolsResult, error) {
 	var list *toolList
 	var fresh time.Duration
 	var err error
 	if c.cache == nil {
 		list, err = c.routedTools(ctx, prefix, c.owner(ctx))
 	} else {
-		list, fresh, err = c.cache.get(ctx)
+		list, fresh, err = c.cache.getPage(ctx, cursor)
 	}
 	if err != nil {
 		return nil, err
@@ -146,9 +150,24 @@ func (c *connector) listTools(ctx context.Context, prefix string) (*mcp.ListTool
 		tool := *t.tool
 		tools = append(tools, &tool)
 	}
+	// The MCP SDK gives an empty cursor for a request without a cursor.
+	if cursor != "" {
+		var ok bool
+		if tools, ok = wire.AfterCursor(tools, cursor); !ok {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("invalid cursor %q", cursor)}
+		}
+	}
+	page, nextCursor, err := wire.ListToolsPage(tools, nil)
+	if err != nil {
+		return nil, err
+	}
 	// The server can require authentication, so a client must not share the
 	// list with other users.
-	return &mcp.ListToolsResult{Tools: tools, Cacheable: mcp.Cacheable{TTLMs: int(fresh.Milliseconds()), CacheScope: "private"}}, nil
+	return &mcp.ListToolsResult{
+		Tools:      page,
+		NextCursor: nextCursor,
+		Cacheable:  mcp.Cacheable{TTLMs: int(fresh.Milliseconds()), CacheScope: "private"},
+	}, nil
 }
 
 // warnOnce logs msg at warn level the first time that the connector logs key,
@@ -291,12 +310,42 @@ func invalidToolNameRune(s string) (rune, bool) {
 	return 0, false
 }
 
-// listRoute runs list_tools on the service of r and returns its tools.
+// listRoute runs list_tools on the service of r for each page and returns all
+// tools. listToolsTimeout limits all pages together.
 func (c *connector) listRoute(ctx context.Context, r *route, prefix, owner string) ([]*mcp.Tool, error) {
 	ctx, cancel := context.WithTimeout(ctx, listToolsTimeout)
 	defer cancel()
+	var tools []*mcp.Tool
+	// The first page needs no input.
+	var input any
+	// A cursor that repeats would make the loop read pages until the timeout.
+	seenCursors := map[string]bool{}
+	for {
+		page, err := c.listPage(ctx, r, prefix, owner, input)
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, page.Tools...)
+		if page.NextCursor == nil {
+			break
+		}
+		if seenCursors[*page.NextCursor] {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("service %q returned cursor %q more than once", r.service.Name, *page.NextCursor)}
+		}
+		seenCursors[*page.NextCursor] = true
+		input = wire.ListToolsInput{Cursor: page.NextCursor}
+	}
+	tools, err := checkTools(r.service.Name, tools)
+	if err != nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	}
+	return tools, nil
+}
+
+// listPage runs list_tools on the service of r for one page.
+func (c *connector) listPage(ctx context.Context, r *route, prefix, owner string, input any) (*toolPage, error) {
 	operation := wire.ListToolsOperation
-	h, err := r.nexus.start(ctx, operationID(r, prefix, operation, owner), operation, nil, listToolsTimeout)
+	h, err := r.nexus.start(ctx, operationID(r, prefix, operation, owner), operation, input, listToolsTimeout)
 	if err != nil {
 		return nil, listToolsError(r, err)
 	}
@@ -310,11 +359,11 @@ func (c *connector) listRoute(ctx context.Context, r *route, prefix, owner strin
 	if err != nil {
 		return nil, listToolsError(r, err)
 	}
-	tools, err := checkTools(r.service.Name, out.value)
+	page, err := decodePage(r.service.Name, out.value)
 	if err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
 	}
-	return tools, nil
+	return page, nil
 }
 
 // listToolsError maps a failed list_tools call on r to a JSON-RPC error.
@@ -322,34 +371,46 @@ func listToolsError(r *route, err error) *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("list tools of service %q: %s", r.service.Name, err)}
 }
 
-// checkTools decodes the result of the list_tools operation and checks the
-// tool names.
+// toolPage is a result of the list_tools operation. NextCursor is nil on the last
+// page. mcp.ListToolsResult cannot tell a missing cursor from an empty one, and
+// an empty string is a valid MCP cursor.
+type toolPage struct {
+	Tools      []*mcp.Tool `json:"tools"`
+	NextCursor *string     `json:"nextCursor"`
+}
+
+// decodePage decodes the result of the list_tools operation.
 //
 // The result is one JSON object. All tools are elements of its "tools" array:
 //
 //	{"tools": [{"name": "lookup", "inputSchema": {...}}, ...]}
 //
 // Each element decodes as an [mcp.Tool]. Unknown fields are ignored. A missing
-// "tools" field gives an empty list. checkTools does not check underneath
+// "tools" field gives an empty list. decodePage does not check underneath
 // inputSchema or outputSchema, since the MCP spec says these could be any object.
 //
-// checkTools accepts all tools or none. It returns an error, and tools/list
-// fails, when:
+// It returns an error, and tools/list fails, when:
 //   - the result is not one JSON object. An example is data after the object.
 //   - a field has the wrong JSON type. An example is "name": 5.
-//   - a tool is null or has a name that cannot be a tool name, such as an
-//     empty name or a reserved operation name.
-//   - two tools have the same name.
-func checkTools(svc string, raw []byte) ([]*mcp.Tool, error) {
-	var result mcp.ListToolsResult
+func decodePage(svc string, raw []byte) (*toolPage, error) {
+	var result toolPage
 	if err := mcpwire.Decode(raw, &result); err != nil {
 		return nil, fmt.Errorf("decode list_tools result of service %q: %w", svc, err)
 	}
+	return &result, nil
+}
+
+// checkTools checks the tools of all pages of a service. It accepts all tools or
+// none. It returns an error, and tools/list fails, when:
+//   - a tool is null or has a name that cannot be a tool name, such as an
+//     empty name or a reserved operation name.
+//   - two tools have the same name.
+func checkTools(svc string, listed []*mcp.Tool) ([]*mcp.Tool, error) {
 	// MCP requires "tools" to be an array. An empty list must not encode as
 	// null.
 	tools := []*mcp.Tool{}
 	seen := map[string]bool{}
-	for _, tool := range result.Tools {
+	for _, tool := range listed {
 		if tool == nil || strings.TrimSpace(tool.Name) == "" {
 			return nil, fmt.Errorf("service %q returned a tool without a name", svc)
 		}

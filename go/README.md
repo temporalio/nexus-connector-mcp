@@ -63,6 +63,8 @@ func main() {
 - Sync and async operations work, such as Workflow, Activity, and Update operations.
 - `list_tools` lists only the operations passed to `nexusmcp.Tool`. Register other operations with
   `svc.Register`.
+- `list_tools` returns pages of about 512 KB, because Temporal limits the payload size. If the result
+  has a `nextCursor`, the input `{"cursor": "<nextCursor>"}` returns the next page.
 
 ## Serve tools to MCP clients
 
@@ -156,6 +158,9 @@ The connector runs `list_tools` on all services and caches the merged list. All 
 list. A read fails if one service fails or takes more than 30 seconds. If there is no last list to
 use, `tools/list` and `tools/call` then fail for all services.
 
+`tools/list` returns pages of about 512 KB. Follow `nextCursor` to get all tools. With
+`inbound.NeverCacheTools`, the connector reads the full list for each page.
+
 `ToolListTTL` sets how long the list stays fresh:
 
 | Value | Behavior |
@@ -246,7 +251,7 @@ Nexus service:
 
 | Nexus operation | Upstream |
 | --- | --- |
-| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down or takes more than 5 seconds. |
+| `list_tools` | Calls `tools/list` for all pages. Returns the last successful list if the upstream is down or takes more than 5 seconds. The result has pages of about 512 KB. A Worker serves later pages from the list that it returned in the last 30 seconds. |
 | Tool name | Starts an Activity that calls `tools/call`. Returns the MCP tool result. |
 
 If the upstream tool returns a result with `isError` set, the caller gets that result and the

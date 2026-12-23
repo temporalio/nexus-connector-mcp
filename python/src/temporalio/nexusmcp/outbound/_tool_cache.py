@@ -20,6 +20,11 @@ _DISCOVERY_TIMEOUT = 30.0
 # successful list to serve. It is shorter than the deadline of a Nexus request,
 # which is about 10 seconds.
 _DISCOVERY_WAIT = 5.0
+# The longest time, in seconds, that the later pages of list_tools come from the
+# list that list_tools returned, without a discovery. Another Worker can serve the
+# first page, and a list that this Worker returned long ago can differ from the
+# list of that Worker.
+_MAX_PAGES_AGE = 30.0
 
 
 class ToolListUnavailableError(Exception):
@@ -62,6 +67,10 @@ class ToolCache:
         # order, so list_tools returns the tools in the same order as the
         # upstream.
         self.tools: dict[str, dict[str, Any]] | None = None
+        # The last time that list_tools returned the tools. It also counts when
+        # discovery failed, so that each later page does not wait for an upstream
+        # that is down.
+        self._listed_at = 0.0
         self._next_discovery_at = 0.0
         self._backoff = 0.0
         # True when the last discovery got an invalid tool list. A retry gets
@@ -167,7 +176,23 @@ class ToolCache:
                 reason.
         """
         await self.try_refresh(None if self.tools is None else _DISCOVERY_WAIT)
-        return list(self._discovered().values())
+        tools = self._discovered()
+        self._listed_at = time.monotonic()
+        return list(tools.values())
+
+    def recent_tools_with(self, name: object) -> list[dict[str, Any]] | None:
+        """Return the last successful tool list if it has the named tool.
+
+        Return None if list_tools did not return within _MAX_PAGES_AGE.
+        """
+        if (
+            self.tools is None
+            or not isinstance(name, str)
+            or name not in self.tools
+            or time.monotonic() - self._listed_at > _MAX_PAGES_AGE
+        ):
+            return None
+        return list(self.tools.values())
 
     async def find_tool(self, name: str) -> dict[str, Any]:
         """Return the named tool.

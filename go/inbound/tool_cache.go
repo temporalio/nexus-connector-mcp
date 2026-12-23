@@ -20,6 +20,11 @@ const (
 	// readWait limits how long tools/list waits for a read when there is a last
 	// list to serve.
 	readWait = 5 * time.Second
+	// maxPagesAge is the longest time that the later pages of tools/list come
+	// from the list that getPage returned, without a read. Another connector
+	// instance can serve the first page, and a list that this instance returned
+	// long ago can differ from the list of that instance.
+	maxPagesAge = 30 * time.Second
 )
 
 // toolCache holds the last merged tool list. Concurrent callers share one
@@ -35,6 +40,10 @@ type toolCache struct {
 	mu sync.Mutex
 	// list is nil until a read succeeds.
 	list *toolList
+	// listedAt is the last time that getPage returned the list. It also counts
+	// when a read failed, so that each later page does not wait for a service
+	// that is down.
+	listedAt time.Time
 	// expiresAt is when the next get reads the list again.
 	expiresAt time.Time
 	// nextMissAt is the earliest time that a name that is not in the list
@@ -76,6 +85,27 @@ func (c *toolCache) get(ctx context.Context) (*toolList, time.Duration, error) {
 		return nil, 0, err
 	}
 	return list, fresh, nil
+}
+
+// getPage returns the tool list for the page after cursor, and how long it stays
+// fresh. A later page comes from the last list if getPage returned it recently
+// and it has the cursor. Otherwise getPage runs get.
+func (c *toolCache) getPage(ctx context.Context, cursor string) (*toolList, time.Duration, error) {
+	c.mu.Lock()
+	recent := time.Since(c.listedAt) <= maxPagesAge
+	c.mu.Unlock()
+	if list, fresh := c.snapshot(); cursor != "" && recent && list != nil {
+		if _, ok := list.byName[cursor]; ok {
+			return list, fresh, nil
+		}
+	}
+	list, fresh, err := c.get(ctx)
+	if err == nil {
+		c.mu.Lock()
+		c.listedAt = time.Now()
+		c.mu.Unlock()
+	}
+	return list, fresh, err
 }
 
 // find returns the tool that the client calls name.

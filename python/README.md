@@ -71,6 +71,8 @@ Register `WeatherHandler()` on a Worker with `nexus_service_handlers` as usual.
 - The input type must have an object JSON schema, such as a dataclass or a Pydantic model.
 - Sync and async operations work, such as Workflow, Activity, and Update operations.
 - `list_tools` lists only the operations marked with `@nexusmcp.tool`.
+- `list_tools` returns pages of about 512 KB, because Temporal limits the payload size. If the result
+  has a `nextCursor`, the input `{"cursor": "<nextCursor>"}` returns the next page.
 - `@nexusmcp.tool` also takes `title`, `annotations`, and `meta`.
 
 ## Serve tools to MCP clients
@@ -97,9 +99,10 @@ class AgentWorkflow:
         result = await mcp.call_tool("get_weather", {"city": city})
 ```
 
-- `list_tools` returns `list[mcp.types.Tool]`. The client caches the list in Workflow state, with no
-  time limit. `invalidate_tools_cache` clears it. Set `cache_tools_list=False` to run the operation on
-  each `list_tools`.
+- `list_tools` returns the tools of all pages as `list[mcp.types.Tool]`. Each page is one Nexus
+  operation.
+- The client caches the list in Workflow state, with no time limit. `invalidate_tools_cache` clears
+  it. Set `cache_tools_list=False` to run the operation on each `list_tools`.
 - `call_tool` returns `mcp.types.CallToolResult`. A failed operation returns a result with
   `is_error` set.
 - `call_tool` runs only the operations that `list_tools` returns. It checks the name against the last
@@ -158,7 +161,7 @@ Nexus service:
 
 | Nexus operation | Upstream |
 | --- | --- |
-| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down or takes more than 5 seconds. |
+| `list_tools` | Calls `tools/list` for all pages. Returns the last successful list if the upstream is down or takes more than 5 seconds. The result has pages of about 512 KB. A Worker serves later pages from the list that it returned in the last 30 seconds. |
 | Tool name | Starts an Activity that calls `tools/call`. Returns the MCP tool result. |
 
 If the upstream tool returns a result with `isError` set, the caller gets that result and the
