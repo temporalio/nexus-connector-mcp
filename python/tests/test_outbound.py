@@ -74,11 +74,15 @@ class FakeUpstream:
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
         self.repeat_cursor = False
         self.entered = 0
+        # Holds tools/list until it is set.
+        self.gate: asyncio.Event | None = None
 
     async def list_tools(
         self, *, cursor: str | None = None, cache_mode: str = "use"
     ) -> ListToolsResult:
         assert cache_mode == "bypass"
+        if self.gate:
+            await self.gate.wait()
         if self.error:
             raise self.error
         if self.repeat_cursor:
@@ -570,6 +574,113 @@ async def test_tool_cache_backoff_doubles_and_resets(
     await c.refresh()
     assert c._backoff == 0
     assert c.tools is not None
+
+
+async def test_tool_cache_shares_one_discovery() -> None:
+    fake, _, plugin = setup_proxy()
+    c = tool_cache(plugin)
+    fake.gate = asyncio.Event()
+    # The first caller starts the discovery and is cancelled. The discovery
+    # continues for the other callers.
+    first = asyncio.create_task(c.refresh())
+    await asyncio.sleep(0)
+    others = [asyncio.create_task(c.list_tools()) for _ in range(5)]
+    late = asyncio.create_task(c.find_tool("late"))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    fake.gate.set()
+    for tools in await asyncio.gather(*others):
+        assert [t["name"] for t in tools] == ["a", "b"]
+    # The discovery started before this call, so it cannot show that the tool is
+    # unknown.
+    with pytest.raises(_tool_cache.ToolListUnavailableError):
+        await late
+    assert fake.entered == 1
+    with pytest.raises(_tool_cache.ToolNotFoundError):
+        await c.find_tool("late")
+    assert fake.entered == 2
+
+
+async def test_tool_cache_discovery_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_tool_cache, "_DISCOVERY_TIMEOUT", 0.01)
+    fake, _, plugin = setup_proxy()
+    fake.gate = asyncio.Event()
+    c = tool_cache(plugin)
+    with pytest.raises(TimeoutError):
+        await c.refresh()
+    assert c._backoff == 1
+
+
+async def test_find_tool_waits_for_a_slow_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A last list without the tool cannot answer the call.
+    fake, _, plugin = setup_proxy()
+    c = tool_cache(plugin)
+    await c.list_tools()
+    monkeypatch.setattr(_tool_cache, "_DISCOVERY_WAIT", 0.01)
+    fake.gate = asyncio.Event()
+    call = asyncio.create_task(c.find_tool("removed"))
+    await asyncio.sleep(0.05)
+    assert not call.done()
+    fake.gate.set()
+    with pytest.raises(_tool_cache.ToolNotFoundError):
+        await call
+
+
+async def test_discovery_logs_a_failure_after_the_caller_stopped_waiting(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake, _, plugin = setup_proxy()
+    c = tool_cache(plugin)
+    fake.gate = asyncio.Event()
+    fake.error = OSError("private")
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(c.list_tools(), 0.01)
+    assert caplog.text == ""
+    fake.gate.set()
+    assert c._discovery is not None
+    await asyncio.wait([c._discovery])
+    assert "OSError" in caplog.text
+    assert "private" not in caplog.text
+
+
+async def test_list_tools_serves_the_last_list_when_discovery_is_slow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, _, plugin = setup_proxy()
+    c = tool_cache(plugin)
+    await c.list_tools()
+    monkeypatch.setattr(_tool_cache, "_DISCOVERY_WAIT", 0.01)
+    fake.gate = asyncio.Event()
+    fake.tools = fake.tools[:1]
+    for _ in range(2):
+        assert [tool["name"] for tool in await c.list_tools()] == ["a", "b"]
+    assert fake.entered == 2
+    # The discovery continues, and its list replaces the last one.
+    fake.gate.set()
+    assert c._discovery is not None
+    await c._discovery
+    assert c.tools is not None
+    assert list(c.tools) == ["a"]
+
+
+def test_tool_cache_works_on_more_than_one_event_loop() -> None:
+    fake, _, plugin = setup_proxy()
+    c = tool_cache(plugin)
+    fake.gate = asyncio.Event()
+
+    async def leave_running() -> None:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(c.refresh(), 0.01)
+        # Another event loop runs in another thread at the same time.
+        fake.gate = None
+        await asyncio.to_thread(asyncio.run, c.list_tools())
+
+    asyncio.run(leave_running())
+    assert fake.entered == 2
 
 
 async def test_worker_starts_without_discovery() -> None:

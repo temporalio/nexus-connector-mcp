@@ -29,7 +29,8 @@ type scheduled struct {
 
 // TestNexusOperationOptions calls a tool from each Workflow caller with Nexus
 // operation options, then reads the timeouts of each operation from the caller
-// Workflow history. The callers start the Workflow without an execution
+// Workflow history. The callers list the tools again after the call, which
+// starts no operation. The callers start the Workflow without an execution
 // timeout, so the server does not cap the operation timeouts.
 func TestNexusOperationOptions(t *testing.T) {
 	t.Parallel()

@@ -10,8 +10,9 @@
 """MCP client: a Temporal Agent Kit agent that calls the tools over Nexus.
 
 The agent runs in a Workflow. nexus_native_mcp_server gives the OpenAI Agents
-SDK the MCP tools of one Nexus service. Each tool listing and tool call is a
-Nexus operation from the agent Workflow. No inbound connector is needed.
+SDK the MCP tools of one Nexus service. The agent Workflow runs Nexus operations
+for its tool calls, and for the tool listings that do not come from the client
+cache. No inbound connector is needed.
 
 This script runs the agent Worker. Chat with the agent in the Agent Kit UI:
 

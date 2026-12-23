@@ -3,13 +3,16 @@ package outbound
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporalnexus"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -17,6 +20,12 @@ const (
 	// after a failed discovery.
 	minDiscoveryBackoff = time.Second
 	maxDiscoveryBackoff = time.Minute
+	// discoveryTimeout limits one discovery.
+	discoveryTimeout = 30 * time.Second
+	// discoveryWait limits how long list_tools waits for a discovery when there
+	// is a last successful list to serve. It is shorter than the deadline of a
+	// Nexus request, which is about 10 seconds.
+	discoveryWait = 5 * time.Second
 )
 
 var (
@@ -37,6 +46,8 @@ var (
 // never changed, so readers share it without copies.
 type toolCache struct {
 	upstream *Upstream
+	// flight shares one discovery between concurrent callers.
+	flight singleflight.Group
 
 	// Using RWMutex here, since this is probably a read-heavy cache.
 	mu sync.RWMutex
@@ -65,51 +76,84 @@ func newToolCache(u *Upstream) *toolCache {
 	return &toolCache{upstream: u, activityExists: describeActivity}
 }
 
-// refresh reads all tool-list pages of the upstream. It replaces the tool
-// list only when discovery succeeds, and then returns true. After a failure,
-// it backs off with jitter, and calls during the backoff return false without
-// discovery. The
-// caller's context sets the deadline. Concurrent callers run their own
-// discovery, and the last one to finish sets the tool list.
+// refresh waits for a discovery, which replaces the tool list when it succeeds.
+// Concurrent callers share one discovery. After a failure, it backs off with
+// jitter, and calls during the backoff return without discovery.
 //
-// TODO(long-nt-tran): use singleflight to share 1 listTools call across
-// callers. Need to be careful which calls we can optimize away and which
-// we always wanna reach upstream for.
-func (c *toolCache) refresh(ctx context.Context) (discovered bool, err error) {
+// discovered reports whether a discovery that this call started succeeded. A
+// discovery that was already running can miss a tool that is new upstream, so
+// it does not count.
+//
+// The discovery continues when the caller goes away, because other callers can
+// wait for it.
+// The discovery logs its own failure, because it can fail after all callers
+// stopped waiting. So callers can ignore err.
+func (c *toolCache) refresh(ctx context.Context, logger log.Logger) (discovered bool, err error) {
 	c.mu.RLock()
 	nextDiscoveryAt := c.nextDiscoveryAt
 	c.mu.RUnlock()
 	if time.Now().Before(nextDiscoveryAt) {
 		return false, nil
 	}
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		switch {
-		case err == nil:
-			c.nextDiscoveryAt, c.backoff, c.invalid = time.Time{}, 0, false
-		case ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded):
-			// A cancelled caller does not start a backoff. A failure or a
-			// discovery timeout does.
-			_, c.invalid = errors.AsType[*invalidToolListError](err)
-			var wait time.Duration
-			c.backoff, wait = nextBackoff(c.backoff)
-			c.nextDiscoveryAt = time.Now().Add(wait)
+	started := false
+	done := c.flight.DoChan("", func() (any, error) {
+		started = true
+		discoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+		defer cancel()
+		err := c.discover(discoveryCtx)
+		if err != nil {
+			c.logFailure(logger, err)
 		}
-	}()
+		return nil, err
+	})
+	select {
+	case result := <-done:
+		return started && result.Err == nil, result.Err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
 
-	tools, err := listTools(ctx, c.upstream)
+// discover reads all tool-list pages of the upstream. It replaces the tool
+// list, or sets the backoff when it fails.
+func (c *toolCache) discover(ctx context.Context) error {
+	tools, err := listToolsNoPanic(ctx, c.upstream)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err != nil {
-		return false, err
+		_, c.invalid = errors.AsType[*invalidToolListError](err)
+		var wait time.Duration
+		c.backoff, wait = nextBackoff(c.backoff)
+		c.nextDiscoveryAt = time.Now().Add(wait)
+		return err
 	}
 	nameToTools := make(map[string]*mcp.Tool, len(tools))
 	for _, tool := range tools {
 		nameToTools[tool.Name] = tool
 	}
-	c.mu.Lock()
 	c.tools, c.nameToTools = tools, nameToTools
-	c.mu.Unlock()
-	return true, nil
+	c.nextDiscoveryAt, c.backoff, c.invalid = time.Time{}, 0, false
+	return nil
+}
+
+// discoveryPanicError is a panic during discovery.
+type discoveryPanicError struct {
+	value any
+	stack []byte
+}
+
+func (e *discoveryPanicError) Error() string { return fmt.Sprintf("discovery panicked: %v", e.value) }
+
+// listToolsNoPanic runs listTools and returns a panic as an error. The discovery
+// has its own goroutine, so the SDK does not recover a panic of the
+// ClientFactory, and the panic would stop the process.
+func listToolsNoPanic(ctx context.Context, u *Upstream) (tools []*mcp.Tool, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			tools, err = nil, &discoveryPanicError{value: value, stack: debug.Stack()}
+		}
+	}()
+	return listTools(ctx, u)
 }
 
 // nextBackoff implements exponential backoff with jitter for discovery
@@ -125,21 +169,33 @@ func nextBackoff(previous time.Duration) (backoff, wait time.Duration) {
 	return backoff, wait
 }
 
-// refreshAndLog runs refresh and logs a failure. It returns true if discovery
-// succeeded. The log leaves out the error message, because upstream errors
-// can hold credentials and private URLs. The log has the error type.
-func (c *toolCache) refreshAndLog(ctx context.Context, logger log.Logger) bool {
-	discovered, err := c.refresh(ctx)
-	if err != nil && ctx.Err() == nil {
-		logger.Warn("could not discover upstream MCP tools; using the last successful tool list", "service", c.upstream.Service, "errorType", errorType(err))
+// logFailure logs a failed discovery. The log leaves out the error message,
+// because upstream errors can hold credentials and private URLs. The log has the
+// error type.
+func (c *toolCache) logFailure(logger log.Logger, err error) {
+	fields := []any{"service", c.upstream.Service, "errorType", errorType(err)}
+	if panicErr, ok := errors.AsType[*discoveryPanicError](err); ok {
+		fields = append(fields, "stack", string(panicErr.stack))
 	}
-	return discovered
+	logger.Warn("could not discover upstream MCP tools; using the last successful tool list", fields...)
 }
 
 // listTools runs discovery and returns the last successful tool list. If
-// discovery never succeeded, it returns the error of discoveryError.
+// discovery never succeeded, it returns the error of discoveryError. If there is
+// a list, it waits for the discovery up to discoveryWait.
 func (c *toolCache) listTools(ctx context.Context, logger log.Logger) ([]*mcp.Tool, error) {
-	c.refreshAndLog(ctx, logger)
+	c.mu.RLock()
+	hasTools := c.tools != nil
+	c.mu.RUnlock()
+	waitCtx := ctx
+	if hasTools {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, discoveryWait)
+		defer cancel()
+	}
+	if _, err := c.refresh(waitCtx, logger); err != nil && waitCtx.Err() != nil && ctx.Err() == nil {
+		logger.Warn("the discovery of upstream MCP tools is slow; using the last successful tool list", "service", c.upstream.Service)
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.tools == nil {
@@ -163,10 +219,10 @@ func (c *toolCache) discoveryError() error {
 // error of discoveryError. If the tool list of the refresh does not have the
 // tool, it returns errToolNotFound.
 //
-// Only the tool list of a successful refresh shows that the upstream has no
+// Only a discovery that started after this call shows that the upstream has no
 // such tool. An older list can miss a tool that is new upstream. So if the
-// refresh failed or was skipped, a tool that is not in the list gives
-// errToolListUnavailable.
+// refresh failed, was skipped, or joined a running discovery, a tool that is
+// not in the list gives errToolListUnavailable, which the caller can retry.
 func (c *toolCache) findTool(ctx context.Context, logger log.Logger, name string) (*mcp.Tool, error) {
 	c.mu.RLock()
 	tool := c.nameToTools[name]
@@ -175,7 +231,7 @@ func (c *toolCache) findTool(ctx context.Context, logger log.Logger, name string
 		return tool, nil
 	}
 
-	discovered := c.refreshAndLog(ctx, logger)
+	discovered, _ := c.refresh(ctx, logger)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	switch {

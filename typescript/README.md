@@ -83,7 +83,9 @@ export async function agentWorkflow(city: string): Promise<void> {
 }
 ```
 
-- `listTools` returns `Tool[]` from `@modelcontextprotocol/sdk`.
+- `listTools` returns `Tool[]` from `@modelcontextprotocol/sdk`. The client caches the list in Workflow
+  state, with no time limit. `invalidateToolsCache` clears it. Set `cacheToolsList: false` to run the
+  operation on each `listTools`.
 - `callTool` returns a `CallToolResult`. A failed operation returns a result with `isError` set.
 - `callTool` runs only the operations that `list_tools` returns. It checks the name against the last
   list, and runs `list_tools` once if the name is not there. A name that is still not listed returns
