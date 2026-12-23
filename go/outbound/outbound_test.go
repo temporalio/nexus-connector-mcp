@@ -346,7 +346,7 @@ func TestToolCacheFollowsUpstreamChangesAndKeepsListOnFailure(t *testing.T) {
 
 // refreshErr runs refresh and returns only its error.
 func refreshErr(ctx context.Context, c *toolCache) error {
-	_, err := c.refresh(ctx)
+	_, err := c.refresh(ctx, discardLogger)
 	return err
 }
 
@@ -453,6 +453,155 @@ func TestToolCacheWithNoUpstreamToolsIsDiscovered(t *testing.T) {
 	require.Empty(t, tools)
 	_, err = c.findTool(t.Context(), discardLogger, "a")
 	require.ErrorIs(t, err, errToolNotFound)
+}
+
+func TestToolCacheSharesOneDiscovery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		names := []string{"a"}
+		var attempts atomic.Int32
+		c := newToolCache(prepared(t, Upstream{ClientFactory: func(context.Context) (*mcp.ClientSession, error) {
+			attempts.Add(1)
+			upstream := &fakeUpstream{list: listing(names...)}
+			time.Sleep(time.Second)
+			return upstream.session(t), nil
+		}}))
+
+		// The first caller starts the discovery and goes away. The discovery
+		// continues for the other callers.
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, err := c.refresh(ctx, discardLogger)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+		synctest.Wait()
+		for range 5 {
+			wg.Go(func() {
+				tools, err := c.listTools(t.Context(), discardLogger)
+				require.NoError(t, err)
+				require.Equal(t, "a", tools[0].Name)
+			})
+		}
+		// The upstream adds a tool after the discovery started. The discovery
+		// cannot show that the tool is unknown.
+		names = []string{"a", "b"}
+		wg.Go(func() {
+			_, err := c.findTool(t.Context(), discardLogger, "b")
+			require.ErrorIs(t, err, errToolListUnavailable)
+		})
+		synctest.Wait()
+		cancel()
+		wg.Wait()
+		require.EqualValues(t, 1, attempts.Load())
+
+		_, err := c.findTool(t.Context(), discardLogger, "b")
+		require.NoError(t, err)
+		require.EqualValues(t, 2, attempts.Load())
+	})
+}
+
+func TestToolCacheDiscoveryTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newToolCache(prepared(t, Upstream{ClientFactory: func(ctx context.Context) (*mcp.ClientSession, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}))
+		start := time.Now()
+		require.ErrorIs(t, refreshErr(t.Context(), c), context.DeadlineExceeded)
+		require.Equal(t, discoveryTimeout, time.Since(start))
+		require.Equal(t, minDiscoveryBackoff, c.backoff)
+	})
+}
+
+func TestListToolsServesTheLastListWhenDiscoveryHangs(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		upstream := &fakeUpstream{list: listing("a")}
+		var hang atomic.Bool
+		c := newToolCache(prepared(t, Upstream{ClientFactory: func(ctx context.Context) (*mcp.ClientSession, error) {
+			if hang.Load() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return upstream.session(t), nil
+		}}))
+		_, err := c.listTools(t.Context(), discardLogger)
+		require.NoError(t, err)
+
+		hang.Store(true)
+		for range 2 {
+			start := time.Now()
+			tools, err := c.listTools(t.Context(), discardLogger)
+			require.NoError(t, err)
+			require.Equal(t, "a", tools[0].Name)
+			require.Equal(t, discoveryWait, time.Since(start))
+		}
+		// The discovery ends, and the backoff starts.
+		time.Sleep(discoveryTimeout - 2*discoveryWait)
+		synctest.Wait()
+		require.Equal(t, minDiscoveryBackoff, c.backoff)
+	})
+}
+
+// A last list without the tool cannot answer the call, so findTool waits for a
+// slow discovery.
+func TestFindToolWaitsForASlowDiscovery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		upstream := &fakeUpstream{list: listing("a")}
+		c := newToolCache(prepared(t, Upstream{ClientFactory: func(context.Context) (*mcp.ClientSession, error) {
+			time.Sleep(discoveryWait + time.Second)
+			return upstream.session(t), nil
+		}}))
+		_, err := c.listTools(t.Context(), discardLogger)
+		require.NoError(t, err)
+		_, err = c.findTool(t.Context(), discardLogger, "removed")
+		require.ErrorIs(t, err, errToolNotFound)
+	})
+}
+
+func TestDiscoveryLogsAFailureAfterTheCallerStoppedWaiting(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var logs strings.Builder
+		logger := log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+		c := newToolCache(prepared(t, Upstream{ClientFactory: func(context.Context) (*mcp.ClientSession, error) {
+			time.Sleep(10 * time.Second)
+			return nil, &net.OpError{Op: "dial", Err: errors.New("secret")}
+		}}))
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := c.listTools(ctx, logger)
+		require.ErrorIs(t, err, errToolListUnavailable)
+
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		require.Contains(t, logs.String(), "could not discover upstream MCP tools")
+		require.Contains(t, logs.String(), "errorType=")
+		require.NotContains(t, logs.String(), "secret")
+	})
+}
+
+func TestPanicInClientFactoryIsAFailedDiscovery(t *testing.T) {
+	t.Parallel()
+
+	var logs strings.Builder
+	logger := log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	c := newToolCache(prepared(t, Upstream{ClientFactory: func(context.Context) (*mcp.ClientSession, error) {
+		panic("secret")
+	}}))
+	_, err := c.listTools(t.Context(), logger)
+	require.ErrorIs(t, err, errToolListUnavailable)
+	require.Equal(t, minDiscoveryBackoff, c.backoff)
+	require.Contains(t, logs.String(), "TestPanicInClientFactoryIsAFailedDiscovery")
+	require.NotContains(t, logs.String(), "secret")
 }
 
 func TestToolCacheBackoffAndRecovery(t *testing.T) {

@@ -51,6 +51,8 @@ export async function CallerWorkflow(input: CallInput): Promise<CallOutput> {
   });
   const tools = (await client.listTools()).map((tool) => tool.name).sort();
   const result = await client.callTool(input.tool, input.arguments, operationOptions(input.call_options));
+  // The client caches the list, so this starts no operation.
+  await client.listTools();
   return { tools, result };
 }
 

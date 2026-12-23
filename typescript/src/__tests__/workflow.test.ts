@@ -1,7 +1,7 @@
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import test from 'ava';
 import { ApplicationFailure, CancelledFailure, defaultPayloadConverter } from '@temporalio/workflow';
-import { NexusMCPClient, type NexusOperationOptions } from '../workflow.js';
+import { NexusMCPClient, type NexusMCPClientOptions, type NexusOperationOptions } from '../workflow.js';
 
 // The _meta entry that the outbound proxy adds to an upstream tool result.
 const MCP_FORMAT = { 'io.temporal/resultFormat': 'mcp' };
@@ -19,9 +19,12 @@ interface Fake {
 }
 
 /** Return a client whose Nexus operations return or throw the entry in results. */
-function fakeClient(results: Record<string, unknown> = {}): { client: NexusMCPClient; fake: Fake } {
+function fakeClient(
+  results: Record<string, unknown> = {},
+  options: Partial<NexusMCPClientOptions> = {},
+): { client: NexusMCPClient; fake: Fake } {
   const fake: Fake = { results: { list_tools: TOOLS, ...results }, calls: [] };
-  const client = new NexusMCPClient({ service: 'weather', endpoint: 'weather-endpoint' });
+  const client = new NexusMCPClient({ service: 'weather', endpoint: 'weather-endpoint', ...options });
   // execute is the only method that calls the Workflow SDK.
   (client as unknown as { execute: (operation: string, input: unknown) => Promise<unknown> }).execute = async (
     operation,
@@ -124,6 +127,55 @@ test('callTool calls the operation of the same name', async (t) => {
     ['lookup', { q: 'x' }],
     ['lookup', {}],
   ]);
+});
+
+test('listTools caches the list', async (t) => {
+  const { client, fake } = fakeClient({ lookup: 'ok' });
+  const operations = () => fake.calls.map(([name]) => name);
+  const first = await client.listTools();
+  // A change to a returned tool does not change the cache.
+  first[0]!.name = 'changed';
+  t.deepEqual(await client.listTools(), TOOLS.tools as Tool[]);
+  await client.callTool('lookup');
+  t.deepEqual(operations(), ['list_tools', 'lookup']);
+
+  client.invalidateToolsCache();
+  await client.callTool('lookup');
+  await client.listTools();
+  t.deepEqual(operations(), ['list_tools', 'lookup', 'list_tools', 'lookup']);
+});
+
+test('listTools runs the operation each time without the cache', async (t) => {
+  const { client, fake } = fakeClient({ lookup: 'ok' }, { cacheToolsList: false });
+  await client.listTools();
+  await client.listTools();
+  // callTool checks the name against the last list.
+  await client.callTool('lookup');
+  t.deepEqual(
+    fake.calls.map(([name]) => name),
+    ['list_tools', 'list_tools', 'lookup'],
+  );
+});
+
+test('an invalidation during listTools does not cache the older list', async (t) => {
+  const { client, fake } = fakeClient();
+  const listed = client.listTools();
+  client.invalidateToolsCache();
+  t.is((await listed).length, 2);
+  await client.listTools();
+  t.is(fake.calls.length, 2);
+});
+
+test('an older read does not replace a newer list', async (t) => {
+  const { client, fake } = fakeClient({ lookup: 'ok' });
+  let finish = (_tools: unknown) => {};
+  fake.results['list_tools'] = new Promise((resolve) => (finish = resolve));
+  const older = client.listTools();
+  fake.results['list_tools'] = TOOLS;
+  t.falsy((await client.callTool('lookup')).isError);
+  finish({ tools: [] });
+  t.deepEqual(await older, []);
+  t.is((await client.listTools()).length, 2);
 });
 
 test('callTool does not run an operation that is not listed', async (t) => {

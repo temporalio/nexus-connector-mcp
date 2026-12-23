@@ -27,6 +27,10 @@ import (
 // a task.
 const NeverReturnTask time.Duration = -1
 
+// NeverCacheTools is an [Options.ToolListTTL] value. The connector reads the
+// tool list from the services for each tools/list and tools/call.
+const NeverCacheTools time.Duration = -1
+
 // Service is one route from the connector to a Nexus service.
 type Service struct {
 	// Name is the Nexus service name. Required.
@@ -80,6 +84,22 @@ type Options struct {
 	// It is not an operation execution timeout.
 	ReturnTaskAfter time.Duration
 
+	// ToolListTTL sets how long the connector caches the tool list. It is also
+	// the longest ttlMs of a tools/list result.
+	//   - 0 (default): 30 seconds.
+	//   - Positive: cache for this duration.
+	//   - NeverCacheTools: read the list for each request.
+	//   - Other negative values are invalid.
+	//
+	// All callers share the cached list. The connector reads it with a context
+	// that has no caller data, such as the token info. Use NeverCacheTools if
+	// the tools of a service depend on the caller.
+	//
+	// Middleware can set the fields of a tool in a tools/list result. The cache
+	// shares the nested values, such as InputSchema and Meta, so middleware must
+	// replace them and not change them in place.
+	ToolListTTL time.Duration
+
 	// CallerIdentity returns the verified caller identity as
 	// issuer#subject. The connector uses it for task ownership checks.
 	// The default reads the MCP SDK token info from the request context.
@@ -99,6 +119,9 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	if opts.ReturnTaskAfter < 0 && opts.ReturnTaskAfter != NeverReturnTask {
 		return nil, errors.New("inbound: Options.ReturnTaskAfter must be zero, positive, or NeverReturnTask")
 	}
+	if opts.ToolListTTL < 0 && opts.ToolListTTL != NeverCacheTools {
+		return nil, errors.New("inbound: Options.ToolListTTL must be zero, positive, or NeverCacheTools")
+	}
 	if len(opts.ConnectorName) > maxConnectorNameBytes {
 		return nil, fmt.Errorf("inbound: Options.ConnectorName must be at most %d bytes", maxConnectorNameBytes)
 	}
@@ -108,6 +131,9 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.ToolListTTL == 0 {
+		opts.ToolListTTL = defaultToolListTTL
 	}
 	if opts.CallerIdentity == nil {
 		opts.CallerIdentity = tokenInfoIdentity
@@ -165,6 +191,11 @@ func buildConnector(opts *Options) (*connector, error) {
 			return nil, err
 		}
 		c.routes = append(c.routes, &route{service: s, nexus: nexus})
+	}
+	if opts.ToolListTTL != NeverCacheTools {
+		c.cache = &toolCache{ttl: opts.ToolListTTL, logger: opts.Logger, read: func(ctx context.Context) (*toolList, error) {
+			return c.routedTools(ctx, idPrefix+"-cache", "")
+		}}
 	}
 	return c, nil
 }

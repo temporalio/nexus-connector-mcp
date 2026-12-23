@@ -94,17 +94,13 @@ func main() {
 
 | MCP method | Nexus |
 | --- | --- |
-| `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
+| `tools/list` | Returns the merged tools of all services from the [tool list cache](#tool-list-cache). |
 | `tools/call` | Checks the name against the tool list. Then starts the operation of the tool on its service and waits for its result. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. |
 | `tasks/cancel` | Cancels the operation. |
 
 An MCP client can call only the tools that `list_tools` returns. Other operations of the service are
-unknown tools, which return a JSON-RPC `InvalidParams` error. Each tool call runs the `list_tools`
-operations of all services first. As a result:
-
-- A tool call waits for the slowest `list_tools`. This also applies when `ReturnTaskAfter` is `0`.
-- If one service fails `list_tools`, tool calls to the other services also fail.
+unknown tools, which return a JSON-RPC `InvalidParams` error.
 
 Each tool call starts a standalone Nexus operation in the namespace of `Client`. The Nexus endpoint
 must allow that namespace as a caller. A failed operation returns a tool result with `isError` set.
@@ -121,6 +117,7 @@ HTTP, the client cancels by closing the request, so set `PropagateRequestCancell
 | `ConnectorName` | MCP server name. Use the same name across replicas. |
 | `Logger` | Connector logs. Defaults to `slog.Default()`. |
 | `ReturnTaskAfter` | When to return an MCP task. See [Tasks](#tasks). |
+| `ToolListTTL` | How long to cache the tool list. See [Tool list cache](#tool-list-cache). |
 | `CallerIdentity` | Returns the verified caller identity. See [Authentication](#authentication). |
 
 ### Multiple services
@@ -152,6 +149,33 @@ service at run time, so the connector serves it with a warning.
 
 The connector logs each warning about tool names at warn level once, and at debug level on later
 `tools/list` calls.
+
+### Tool list cache
+
+The connector runs `list_tools` on all services and caches the merged list. All callers share the
+list. A read fails if one service fails or takes more than 30 seconds. If there is no last list to
+use, `tools/list` and `tools/call` then fail for all services.
+
+`ToolListTTL` sets how long the list stays fresh:
+
+| Value | Behavior |
+| --- | --- |
+| `0` (default) | 30 seconds. |
+| Positive | This duration. |
+| `inbound.NeverCacheTools` | Read the list for each `tools/list` and `tools/call`. |
+
+- `tools/list` reads the list again after the TTL. If that read fails or takes more than 5 seconds,
+  it returns the last list. The connector logs a warning for a failed read, and reads the list again
+  after 5 seconds, or after the TTL if it is shorter. `ttlMs` in the result is the time that the list
+  stays fresh.
+- `tools/call` finds the tool in the last list. If the list is older than the TTL, the connector
+  reads it again in the background.
+- `tools/call` with a name that is not in the list reads the list again. Before the TTL ends, it does
+  so at most once every 5 seconds. So a new tool can be called before the TTL ends.
+- The connector reads the shared list without caller data. Use `inbound.NeverCacheTools` if the
+  tools of a service depend on the caller.
+- Middleware that changes a tool in a `tools/list` result must replace nested values, such as
+  `InputSchema` and `Meta`. The cache shares them, so do not change them in place.
 
 ### Tasks
 
@@ -222,7 +246,7 @@ Nexus service:
 
 | Nexus operation | Upstream |
 | --- | --- |
-| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down. |
+| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down or takes more than 5 seconds. |
 | Tool name | Starts an Activity that calls `tools/call`. Returns the MCP tool result. |
 
 If the upstream tool returns a result with `isError` set, the caller gets that result and the

@@ -73,6 +73,9 @@ class NexusMCPClient:
     ``start_to_close_timeout``, the operation gets a one-minute
     ``schedule_to_close_timeout``.
 
+    By default, the client caches the tool list in Workflow state until
+    ``invalidate_tools_cache``. The cache has no time limit.
+
     Use one client per Workflow execution. Do not share it across Workflows.
     """
 
@@ -82,6 +85,7 @@ class NexusMCPClient:
         service: str,
         endpoint: str,
         nexus_operation_config: NexusOperationConfig | None = None,
+        cache_tools_list: bool = True,
     ) -> None:
         """Create a client for one Nexus service.
 
@@ -90,6 +94,9 @@ class NexusMCPClient:
             endpoint: The Nexus endpoint name.
             nexus_operation_config: The options for every Nexus operation of
                 this client.
+            cache_tools_list: Whether ``list_tools`` returns the cached list. If
+                False, each ``list_tools`` runs the operation. ``call_tool``
+                checks names against the last list in both cases.
 
         Raises:
             ValueError: If service or endpoint is empty, or if
@@ -99,8 +106,15 @@ class NexusMCPClient:
             raise ValueError("service and endpoint are required")
         _check_config(nexus_operation_config)
         self._service = service
-        # The names in the last tool list. None until list_tools succeeds.
-        self._tool_names: set[str] | None = None
+        self._cache_tools_list = cache_tools_list
+        # The last tool list, by name. None until a list_tools operation
+        # succeeds, and after invalidate_tools_cache.
+        self._tools: dict[str, types.Tool] | None = None
+        # Number of the last list_tools read that started.
+        self._last_read = 0
+        # The cache does not take the result of this read or an older one. It is
+        # the read that filled the cache, or the last read before an invalidation.
+        self._cached_read = 0
         self._config = NexusOperationConfig(**(nexus_operation_config or {}))
         # create_nexus_client only stores the service and endpoint. It does not
         # need the Workflow runtime, so the constructor can run outside a
@@ -114,10 +128,12 @@ class NexusMCPClient:
 
         Args:
             nexus_operation_config: The options for this operation. They
-                override the client options key by key.
+                override the client options key by key. They have no effect when
+                the list comes from the cache.
 
         Returns:
-            The MCP tool definitions.
+            The MCP tool definitions. A change to them does not change the
+            cache.
 
         Raises:
             ValueError: If nexus_operation_config has an unknown key.
@@ -128,6 +144,20 @@ class NexusMCPClient:
                 each retry would read the same result from history.
         """
         config = self._operation_config(nexus_operation_config)
+        tools = self._tools
+        if not self._cache_tools_list or tools is None:
+            tools = await self._read_tools(config)
+        return [tool.model_copy(deep=True) for tool in tools.values()]
+
+    def invalidate_tools_cache(self) -> None:
+        """Clear the cached tool list. The next call lists the tools again."""
+        self._tools = None
+        self._cached_read = self._last_read
+
+    async def _read_tools(self, config: NexusOperationConfig) -> dict[str, types.Tool]:
+        """Run list_tools, check the result, and cache it. Return the tools by name."""
+        self._last_read += 1
+        read = self._last_read
         value = await self._execute(LIST_TOOLS_OPERATION, None, config)
         try:
             manifest = types.ListToolsResult.model_validate(value)
@@ -136,7 +166,7 @@ class NexusMCPClient:
                 f"Service {self._service!r} returned an invalid tool list: {exc}",
                 non_retryable=True,
             ) from None
-        names: set[str] = set()
+        tools: dict[str, types.Tool] = {}
         for tool in manifest.tools:
             if not tool.name.strip():
                 raise ApplicationError(
@@ -148,14 +178,15 @@ class NexusMCPClient:
                     f"Service {self._service!r} returned the reserved tool name {tool.name!r}",
                     non_retryable=True,
                 )
-            if tool.name in names:
+            if tool.name in tools:
                 raise ApplicationError(
                     f"Service {self._service!r} returned tool {tool.name!r} more than once",
                     non_retryable=True,
                 )
-            names.add(tool.name)
-        self._tool_names = names
-        return list(manifest.tools)
+            tools[tool.name] = tool
+        if read > self._cached_read:
+            self._tools, self._cached_read = tools, read
+        return tools
 
     async def call_tool(
         self,
@@ -210,9 +241,9 @@ class NexusMCPClient:
 
     async def _is_listed(self, name: str) -> bool:
         """Report whether list_tools returns name. Refresh the list on a miss."""
-        if self._tool_names is not None and name in self._tool_names:
+        if self._tools is not None and name in self._tools:
             return True
-        return any(tool.name == name for tool in await self.list_tools())
+        return name in await self._read_tools(self._operation_config(None))
 
     def _operation_config(
         self, override: NexusOperationConfig | None

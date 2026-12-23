@@ -209,10 +209,15 @@ func TestListCancelledWithUncomparableCause(t *testing.T) {
 	require.NoError(t, err)
 	_, slow, err := env.ToolListsHandlers()
 	require.NoError(t, err)
-	server, err := inbound.NewServer(inbound.Options{Client: env.Client, Services: []inbound.Service{
-		{Name: contract.Service, Endpoint: handler},
-		{Name: gofixtures.SlowToolsService, Endpoint: slow},
-	}})
+	server, err := inbound.NewServer(inbound.Options{
+		Client: env.Client,
+		Services: []inbound.Service{
+			{Name: contract.Service, Endpoint: handler},
+			{Name: gofixtures.SlowToolsService, Endpoint: slow},
+		},
+		// A cached read does not use the request context.
+		ToolListTTL: inbound.NeverCacheTools,
+	})
 	require.NoError(t, err)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
