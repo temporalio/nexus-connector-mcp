@@ -77,6 +77,18 @@ func StartUpstream() *Upstream {
 	return serve(server)
 }
 
+// StartLargeUpstream serves an MCP server with contract.LargeTools. Each tool
+// echoes the message.
+func StartLargeUpstream() *Upstream {
+	// The MCP Python SDK limits a server-sent event to 1 MiB, so a page of the
+	// default size, 1,000 tools, is too large.
+	server := mcp.NewServer(&mcp.Implementation{Name: "large-upstream", Version: "v0.0.0"}, &mcp.ServerOptions{PageSize: 500})
+	for _, name := range contract.LargeTools {
+		mcp.AddTool(server, &mcp.Tool{Name: name, Description: largeDescription}, echo)
+	}
+	return serve(server)
+}
+
 // StartInvalidUpstream serves an MCP server whose tools/list returns tools.
 // The list can have names that the proxy rejects, such as a reserved name or
 // the same name twice. A middleware returns the list, because the SDK server

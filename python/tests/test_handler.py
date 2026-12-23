@@ -561,7 +561,18 @@ def test_service_adds_list_tools_operation() -> None:
     definition = nexusrpc.get_service_definition(LuckyService)
     assert definition is not None
     list_tools = definition.operation_definitions["list_tools"]
-    assert list_tools.input_type is type(None)
+    assert list_tools.input_type == dict[str, Any] | None
+
+
+async def test_list_tools_returns_the_page_after_the_cursor() -> None:
+    list_tools = getattr(LuckyHandler(), "list_tools")  # noqa: B009
+    names = [tool["name"] for tool in (await _list_tools())["tools"]]
+    page = await list_tools(None, {"cursor": names[0]})
+    assert [tool["name"] for tool in page["tools"]] == names[1:]
+    assert "nextCursor" not in page
+    with pytest.raises(nexusrpc.HandlerError, match="invalid cursor") as err:
+        await list_tools(None, {"cursor": "missing"})
+    assert err.value.type == nexusrpc.HandlerErrorType.BAD_REQUEST
 
 
 async def test_list_tools_lists_only_marked_operations() -> None:

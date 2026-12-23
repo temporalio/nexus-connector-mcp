@@ -14,6 +14,7 @@ below them on the class, and above them on each operation:
   Operations without it are not tools.
 """
 
+import functools
 import inspect
 import logging
 import typing
@@ -28,6 +29,7 @@ import pydantic_core
 from mcp.shared.tool_name_validation import validate_and_warn_tool_name
 from mcp.types import Tool, ToolAnnotations
 
+from temporalio.nexusmcp._pages import list_tools_page
 from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
 
 __all__ = ["service", "service_handler", "tool"]
@@ -46,13 +48,18 @@ _EMPTY_OBJECT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 # None. With this type, the handler gets {} or None. @nexusmcp.service sets
 # this type in the service definition.
 _NO_INPUT: Any = Any | None
+# The input type of list_tools. The Any annotation is for the type checkers,
+# because nexusrpc.Operation takes only a class.
+_LIST_TOOLS_INPUT: Any = dict[str, Any] | None
 
 
 def service(cls: ServiceT) -> ServiceT:
     """Add the ``list_tools`` operation to a Nexus service definition.
 
-    Apply it below ``@nexusrpc.service``. ``list_tools`` takes no input and
-    returns ``{"tools": [...]}``, an MCP ``tools/list`` result.
+    Apply it below ``@nexusrpc.service``. ``list_tools`` returns
+    ``{"tools": [...]}``, an MCP ``tools/list`` result. If the result has a
+    ``nextCursor``, the input ``{"cursor": nextCursor}`` returns the next page.
+    The first page needs no input.
 
     An operation with input type ``None`` accepts any input, because MCP
     callers send ``{}`` as the arguments of a tool without input. Its handler
@@ -83,9 +90,9 @@ def service(cls: ServiceT) -> ServiceT:
     setattr(
         cls,
         LIST_TOOLS_OPERATION,
-        nexusrpc.Operation[None, dict[str, Any]](
+        nexusrpc.Operation[dict[str, Any] | None, dict[str, Any]](
             name=LIST_TOOLS_OPERATION,
-            input_type=type(None),
+            input_type=_LIST_TOOLS_INPUT,
             output_type=dict[str, Any],
         ),
     )
@@ -196,10 +203,14 @@ def _service_handler(cls: HandlerT) -> HandlerT:
 
     @nexusrpc.handler.sync_operation(name=LIST_TOOLS_OPERATION)
     async def list_tools(
-        self: Any, ctx: nexusrpc.handler.StartOperationContext, input: None
+        self: Any,
+        ctx: nexusrpc.handler.StartOperationContext,
+        input: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        """Return the MCP tool definitions of this service."""
-        return _manifest(type(self))
+        """Return a page of the MCP tool definitions of this service."""
+        # mypy does not accept a type as a hashable cache key.
+        handler_class: Any = type(self)
+        return list_tools_page(_tools(handler_class), input)
 
     setattr(cls, LIST_TOOLS_OPERATION, list_tools)
     return cls
@@ -256,8 +267,10 @@ def _tool_options(method: Any) -> _ToolOptions | None:
     return options if isinstance(options, _ToolOptions) else None
 
 
-def _manifest(handler_class: type) -> dict[str, Any]:
-    """Return the ``list_tools`` result of a service handler class."""
+# The schemas take time to build, and list_tools runs once for each page.
+@functools.cache
+def _tools(handler_class: type) -> list[dict[str, Any]]:
+    """Return the MCP tool definitions of a service handler class."""
     definition = nexusrpc.get_service_definition(handler_class)
     if definition is None:
         raise TypeError(f"{handler_class.__name__} is not a Nexus service handler")
@@ -286,7 +299,7 @@ def _manifest(handler_class: type) -> dict[str, Any]:
             {key: value for key, value in fields.items() if value is not None}
         )
         tools.append(mcp_tool.model_dump(mode="json", by_alias=True, exclude_none=True))
-    return {"tools": tools}
+    return tools
 
 
 def _check_tool_name(name: str) -> None:

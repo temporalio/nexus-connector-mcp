@@ -88,7 +88,7 @@ func TestListToolsFailsWhenOneServiceFails(t *testing.T) {
 	t.Parallel()
 
 	c := twoServices(newFakeClient(), Options{}, tools("lookup"), `not json`)
-	_, err := c.listTools(t.Context(), testPrefix)
+	_, err := c.listTools(t.Context(), testPrefix, "")
 	requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b"`)
 
 	// The failure of svc-b cancels the list_tools call of svc-a, which runs
@@ -97,7 +97,7 @@ func TestListToolsFailsWhenOneServiceFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	c = twoServices(newFakeClient(), Options{}, blockedList, `not json`)
-	_, err = c.listTools(ctx, testPrefix)
+	_, err = c.listTools(ctx, testPrefix, "")
 	requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b"`)
 	require.NoError(t, ctx.Err())
 }
@@ -117,7 +117,7 @@ func TestListToolsWithUncomparableCancelCause(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, func() { cancel(uncomparableError{reasons: []string{"client went away"}}) })
 	c := twoServices(newFakeClient(), Options{ToolListTTL: NeverCacheTools}, tools("lookup"), blockedList)
 	require.NotPanics(t, func() {
-		_, err := c.listTools(ctx, testPrefix)
+		_, err := c.listTools(ctx, testPrefix, "")
 		requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b"`)
 	})
 }
@@ -127,12 +127,12 @@ func TestListToolsRejectsReservedToolNames(t *testing.T) {
 
 	one := newConnector(newFakeClient(), Options{})
 	one.opts.Client.(*fakeClient).toolList = tools("lookup", "list_tools")
-	_, err := one.listTools(t.Context(), testPrefix)
+	_, err := one.listTools(t.Context(), testPrefix, "")
 	requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-a" returned the reserved tool name "list_tools"`)
 
 	// With the prefix, the tool would be listed as "svc-b_list_tools".
 	two := twoServices(newFakeClient(), Options{PrefixToolNames: true}, tools("lookup"), tools("list_tools"))
-	_, err = two.listTools(t.Context(), testPrefix)
+	_, err = two.listTools(t.Context(), testPrefix, "")
 	requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b" returned the reserved tool name "list_tools"`)
 }
 
@@ -227,7 +227,7 @@ func TestListToolsRejectsNamesThatStayInConflict(t *testing.T) {
 			t.Parallel()
 
 			c := twoServices(newFakeClient(), Options{}, test.toolsA, test.toolsB)
-			_, err := c.listTools(t.Context(), testPrefix)
+			_, err := c.listTools(t.Context(), testPrefix, "")
 			requireRPCError(t, err, jsonrpc.CodeInternalError, test.message)
 		})
 	}

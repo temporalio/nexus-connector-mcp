@@ -25,7 +25,10 @@ _TOOLS = {
 
 
 class _FakeNexus:
-    """Records operations and returns a result for each operation name."""
+    """Records operations and returns a result for each operation name.
+
+    ``list_tools`` with a cursor returns the result for the cursor.
+    """
 
     def __init__(self, results: dict[str, Any]) -> None:
         self.results = results
@@ -33,6 +36,8 @@ class _FakeNexus:
 
     async def execute(self, operation: str, argument: Any, _config: Any) -> Any:
         self.calls.append((operation, argument))
+        if operation == "list_tools" and argument is not None:
+            operation = argument["cursor"]
         result = self.results[operation]
         if isinstance(result, BaseException):
             raise result
@@ -81,6 +86,41 @@ async def test_list_tools_rejects_bad_lists(
     fake.results["list_tools"] = tools
     # A non-retryable ApplicationError fails the Workflow. Any other exception
     # would fail the Workflow task again on each retry.
+    with pytest.raises(ApplicationError, match=message) as info:
+        await client.list_tools()
+    assert info.value.non_retryable
+
+
+def _page(name: str, next_cursor: str | None = None) -> dict[str, Any]:
+    page: dict[str, Any] = {"tools": [{"name": name, "inputSchema": {}}]}
+    return page if next_cursor is None else {**page, "nextCursor": next_cursor}
+
+
+async def test_list_tools_reads_all_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An empty string is a valid cursor.
+    results = {"list_tools": _page("b", "p2"), "p2": _page("a", ""), "": _page("c")}
+    client, fake = _client(monkeypatch, {**results, "c": "ok"})
+    assert [tool.name for tool in await client.list_tools()] == ["b", "a", "c"]
+    await client.call_tool("c")
+    assert fake.calls == [
+        ("list_tools", None),
+        ("list_tools", {"cursor": "p2"}),
+        ("list_tools", {"cursor": ""}),
+        ("c", {}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("second", "message"),
+    [
+        (_page("b", "p2"), "cursor 'p2' more than once"),
+        (_page("a"), "more than once"),
+    ],
+)
+async def test_list_tools_rejects_bad_pages(
+    monkeypatch: pytest.MonkeyPatch, second: Any, message: str
+) -> None:
+    client, _ = _client(monkeypatch, {"list_tools": _page("a", "p2"), "p2": second})
     with pytest.raises(ApplicationError, match=message) as info:
         await client.list_tools()
     assert info.value.non_retryable

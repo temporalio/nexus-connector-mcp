@@ -18,7 +18,10 @@ interface Fake {
   calls: [string, unknown][];
 }
 
-/** Return a client whose Nexus operations return or throw the entry in results. */
+/**
+ * Return a client whose Nexus operations return or throw the entry in results.
+ * list_tools with a cursor returns the entry of the cursor.
+ */
 function fakeClient(
   results: Record<string, unknown> = {},
   options: Partial<NexusMCPClientOptions> = {},
@@ -31,7 +34,8 @@ function fakeClient(
     input,
   ) => {
     fake.calls.push([operation, input]);
-    const result = fake.results[operation];
+    const cursor = operation === 'list_tools' ? (input as { cursor: string } | null)?.cursor : undefined;
+    const result = fake.results[cursor ?? operation];
     if (result instanceof Error) {
       throw result;
     }
@@ -90,6 +94,44 @@ for (const [title, tools, message] of [
   test(`listTools rejects ${title}`, async (t) => {
     const { client, fake } = fakeClient();
     fake.results['list_tools'] = tools;
+    const err = await t.throwsAsync(client.listTools(), { instanceOf: ApplicationFailure, message });
+    t.true(err?.nonRetryable);
+  });
+}
+
+const page = (name: string, nextCursor?: string) => ({
+  tools: [{ name, inputSchema: { type: 'object' } }],
+  ...(nextCursor === undefined ? {} : { nextCursor }),
+});
+
+test('listTools reads all pages', async (t) => {
+  // An empty string is a valid cursor.
+  const { client, fake } = fakeClient({
+    list_tools: page('b', 'p2'),
+    p2: page('a', ''),
+    '': { ...page('c'), nextCursor: null },
+    c: 'ok',
+  });
+  t.deepEqual(
+    (await client.listTools()).map((tool) => tool.name),
+    ['b', 'a', 'c'],
+  );
+  await client.callTool('c');
+  t.deepEqual(fake.calls, [
+    ['list_tools', null],
+    ['list_tools', { cursor: 'p2' }],
+    ['list_tools', { cursor: '' }],
+    ['c', {}],
+  ]);
+});
+
+for (const [title, second, message] of [
+  ['a cursor with a bad type', { tools: [], nextCursor: 5 }, /invalid tool list/],
+  ['a repeated cursor', page('b', 'p2'), /cursor "p2" more than once/],
+  ['a tool name on two pages', page('a'), /more than once/],
+] as const) {
+  test(`listTools rejects ${title}`, async (t) => {
+    const { client } = fakeClient({ list_tools: page('a', 'p2'), p2: second });
     const err = await t.throwsAsync(client.listTools(), { instanceOf: ApplicationFailure, message });
     t.true(err?.nonRetryable);
   });

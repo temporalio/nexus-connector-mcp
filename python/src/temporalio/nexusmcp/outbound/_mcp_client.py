@@ -54,6 +54,8 @@ async def list_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
 
 async def _read_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
     """Read all tool-list pages in one client session."""
+    # TODO(long-nt-tran): reevaluate whether we should chunk fetches in the
+    # connector. This holds all pages of the upstream in memory.
     tools: dict[str, dict[str, Any]] = {}
     # Get a session to the upstream MCP server through the provided client
     # factory. For now, we open and close the connection on every call, which
@@ -83,7 +85,8 @@ async def _read_tools(upstream: Upstream) -> dict[str, dict[str, Any]]:
                     mode="json", by_alias=True, exclude_none=True
                 )
             cursor = page.next_cursor
-            if not cursor:
+            # An empty string is a valid cursor.
+            if cursor is None:
                 return tools
             if cursor in seen_cursors:
                 raise InvalidToolListError(

@@ -14,7 +14,7 @@ import {
 import { serviceHandler, tool } from '@temporalio/nexus-mcp';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import * as activities from './activities';
-import { Input, Output, SERVICE, keeperId } from './contract';
+import { Input, LARGE_DESCRIPTION, LARGE_SERVICE, LARGE_TOOLS, Output, SERVICE, keeperId } from './contract';
 import { exitOnStdinClose } from './stdin';
 
 const contractService = nexus.service(SERVICE, {
@@ -124,6 +124,23 @@ function contractHandler(taskQueue: string) {
   );
 }
 
+function largeHandler() {
+  const definition = nexus.service(
+    LARGE_SERVICE,
+    Object.fromEntries(LARGE_TOOLS.map((name) => [name, nexus.operation<Input, Output>()])),
+  );
+  const echo = tool({
+    handler: async (_ctx: nexus.StartOperationContext, input: Input): Promise<Output> => ({
+      message: input.message,
+      kind: 'sync',
+    }),
+    description: LARGE_DESCRIPTION,
+    inputSchema: Input,
+    outputSchema: Output,
+  });
+  return serviceHandler(nexus.serviceHandler(definition, Object.fromEntries(LARGE_TOOLS.map((name) => [name, echo]))));
+}
+
 async function main(): Promise<void> {
   exitOnStdinClose();
   const { values } = parseArgs({ options: { 'task-queue': { type: 'string' } } });
@@ -139,7 +156,7 @@ async function main(): Promise<void> {
     taskQueue,
     workflowsPath: require.resolve('./workflows'),
     activities,
-    nexusServices: [contractHandler(taskQueue)],
+    nexusServices: [contractHandler(taskQueue), largeHandler()],
   });
   const client = new Client({ connection: await Connection.connect({ address }), namespace });
   const running = worker.run();
