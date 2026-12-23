@@ -600,12 +600,16 @@ def test_service_must_be_below_nexusrpc_service() -> None:
         nexusmcp.service(Defined)
 
 
-def test_service_rejects_declared_list_tools() -> None:
-    class Declared:
-        list_tools = nexusrpc.Operation[None, str](name="list_tools")
+def test_service_rejects_reserved_operation_names() -> None:
+    for name in ["list_tools", "get_input_requests", "provide_input"]:
 
-    with pytest.raises(TypeError, match="must not declare list_tools"):
-        nexusmcp.service(Declared)
+        class Named:
+            op = nexusrpc.Operation[None, str](name=name)
+
+        annotated = type("Annotated", (), {"__annotations__": {name: Any}})
+        for cls in (Named, annotated):
+            with pytest.raises(TypeError, match=f"must not declare {name}"):
+                nexusmcp.service(cls)
 
 
 def test_tool_must_be_above_operation_decorator() -> None:
@@ -640,7 +644,7 @@ def test_output_type_without_schema_is_logged(
 
 
 def test_service_handler_rejects_reserved_tool_names() -> None:
-    for name in ["__temporal_op", "list_tools"]:
+    for name in ["__temporal_op", "list_tools", "get_input_requests", "provide_input"]:
 
         class Reserved:
             @nexusmcp.tool()
@@ -651,6 +655,20 @@ def test_service_handler_rejects_reserved_tool_names() -> None:
                 return ""
 
         with pytest.raises(ValueError, match="not reserved"):
+            nexusmcp.service_handler(Reserved)
+
+
+def test_service_handler_rejects_reserved_operation_names() -> None:
+    for name in ["list_tools", "get_input_requests", "provide_input"]:
+
+        class Reserved:
+            @nexusrpc.handler.sync_operation(name=name)
+            async def op(
+                self, ctx: nexusrpc.handler.StartOperationContext, input: LookupInput
+            ) -> str:
+                return ""
+
+        with pytest.raises(ValueError, match="is reserved"):
             nexusmcp.service_handler(Reserved)
 
 

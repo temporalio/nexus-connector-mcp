@@ -1,7 +1,11 @@
 package mcpwire
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -13,10 +17,11 @@ const (
 	TasksExtension = "io.modelcontextprotocol/tasks"
 
 	// Task statuses of SEP-2663.
-	TaskWorking   = "working"
-	TaskCompleted = "completed"
-	TaskFailed    = "failed"
-	TaskCancelled = "cancelled"
+	TaskWorking       = "working"
+	TaskInputRequired = "input_required"
+	TaskCompleted     = "completed"
+	TaskFailed        = "failed"
+	TaskCancelled     = "cancelled"
 
 	// pollInterval is the poll interval that the connector suggests to
 	// clients.
@@ -24,14 +29,15 @@ const (
 )
 
 // TODO(long-nt-tran): replace Task, CreateTaskResult, GetTaskResult,
-// AckResult, and TaskIDParams with the MCP Go SDK types when the SDK supports
-// the tasks extension. SDK v1.8.0 has no task types, so these types follow
-// SEP-2663.
+// AckResult, TaskIDParams, and UpdateTaskParams with the MCP Go SDK types
+// when the SDK supports the tasks extension. SDK v1.8.0 has no task types, so
+// these types follow SEP-2663.
 
 // Task is the Task shape of SEP-2663.
 type Task struct {
 	TaskID string `json:"taskId"`
-	// Status is TaskWorking, TaskCompleted, TaskFailed, or TaskCancelled.
+	// Status is TaskWorking, TaskInputRequired, TaskCompleted, TaskFailed,
+	// or TaskCancelled.
 	Status         string `json:"status"`
 	CreatedAt      string `json:"createdAt"`
 	LastUpdatedAt  string `json:"lastUpdatedAt"`
@@ -68,28 +74,39 @@ func NewCreateTaskResult(id string) *CreateTaskResult {
 }
 
 // GetTaskResult answers tasks/get. Result is set when the task completed.
-// Error is set when the task failed.
+// Error is set when the task failed. InputRequests is set when the task is
+// input_required.
 type GetTaskResult struct {
 	mcp.ResultBase
 
 	ResultType string `json:"resultType"`
 	Task
-	Result *mcp.CallToolResult `json:"result,omitempty"`
-	Error  *jsonrpc.Error      `json:"error,omitempty"`
+	Result        *mcp.CallToolResult `json:"result,omitempty"`
+	Error         *jsonrpc.Error      `json:"error,omitempty"`
+	InputRequests mcp.InputRequestMap `json:"inputRequests,omitempty"`
 }
 
-// AckResult answers tasks/cancel.
+// AckResult answers tasks/cancel and tasks/update.
 type AckResult struct {
 	mcp.ResultBase
 
 	ResultType string `json:"resultType"`
 }
 
-// TaskIDParams are the params of the tasks/* methods.
+// TaskIDParams are the params of tasks/get and tasks/cancel.
 type TaskIDParams struct {
 	mcp.ParamsBase
 
 	TaskID string `json:"taskId"`
+}
+
+// UpdateTaskParams are the params of tasks/update. InputResponses maps a key
+// of inputRequests to the client response.
+type UpdateTaskParams struct {
+	mcp.ParamsBase
+
+	TaskID         string               `json:"taskId"`
+	InputResponses mcp.InputResponseMap `json:"inputResponses"`
 }
 
 // ClientSupportsTasks reports whether the request declares the tasks
@@ -107,19 +124,47 @@ func ClientSupportsTasks(meta mcp.Meta) bool {
 }
 
 // MissingTasksCapability answers a task method from a client that did not
-// declare the tasks extension. SEP-2575 requires data.requiredCapabilities on
-// this error. The data is a plain map, because mcp.ClientCapabilities always
-// encodes "roots".
+// declare the tasks extension.
 //
 // TODO(long-nt-tran): use the SDK error for a missing capability when the SDK
 // supports the tasks extension.
-var MissingTasksCapability = func() *jsonrpc.Error {
-	data, _ := json.Marshal(map[string]any{
-		"requiredCapabilities": map[string]any{"extensions": map[string]any{TasksExtension: map[string]any{}}},
-	})
+var MissingTasksCapability = missingCapability(TasksExtension, map[string]any{
+	"extensions": map[string]any{TasksExtension: map[string]any{}},
+})
+
+// CheckInputRequests returns an error if the client with capabilities caps
+// cannot answer requests. A server must not send an elicitation in a mode that
+// the client does not support.
+func CheckInputRequests(caps *mcp.ClientCapabilities, requests mcp.InputRequestMap) error {
+	supported := map[string]bool{}
+	if caps != nil && caps.Elicitation != nil {
+		supported["url"] = caps.Elicitation.URL != nil
+		// An empty elicitation capability means form mode only.
+		supported["form"] = caps.Elicitation.Form != nil || caps.Elicitation.URL == nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(requests)) {
+		params, ok := requests[key].(*mcp.ElicitParams)
+		if !ok {
+			return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("input request %q is not an elicitation", key)}
+		}
+		// A request without a mode is in form mode.
+		mode := cmp.Or(params.Mode, "form")
+		if !supported[mode] {
+			return missingCapability("elicitation."+mode, map[string]any{"elicitation": map[string]any{mode: map[string]any{}}})
+		}
+	}
+	return nil
+}
+
+// missingCapability returns the error for a request that needs a capability
+// that the client did not declare. SEP-2575 requires data.requiredCapabilities
+// on this error. The data is a plain map, because mcp.ClientCapabilities
+// always encodes "roots".
+func missingCapability(name string, required map[string]any) *jsonrpc.Error {
+	data, _ := json.Marshal(map[string]any{"requiredCapabilities": required})
 	return &jsonrpc.Error{
 		Code:    mcp.CodeMissingRequiredClientCapabilities,
-		Message: "missing required client capability: " + TasksExtension,
+		Message: "missing required client capability: " + name,
 		Data:    data,
 	}
-}()
+}

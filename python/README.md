@@ -159,6 +159,10 @@ Nexus service:
 If the upstream tool returns a result with `isError` set, the caller gets that result and the
 Activity completes. A failed upstream call fails the Activity. See [Failures](#failures).
 
+The names `list_tools`, `get_input_requests`, and `provide_input`, and names that start with
+`__temporal_`, are reserved. If an upstream tool has a reserved name, the proxy rejects the whole tool
+list of that upstream.
+
 ### Upstream options
 
 | Field | Purpose |

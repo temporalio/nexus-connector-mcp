@@ -30,7 +30,7 @@ import type {
   SyncOperationHandler,
 } from 'nexus-rpc';
 import * as z from 'zod';
-import { LIST_TOOLS_OPERATION, RESERVED_PREFIX } from './wire.js';
+import { LIST_TOOLS_OPERATION, RESERVED_OPERATIONS, RESERVED_PREFIX } from './wire.js';
 
 type JSONObjectSchema = Tool['inputSchema'];
 
@@ -64,8 +64,8 @@ export function service<Ops extends OperationMap>(definition: ServiceDefinition<
  * lists the operations whose handlers {@link tool} marked. A tool name that does
  * not follow the MCP naming rules logs a warning.
  *
- * @throws TypeError if the handler definition already has `list_tools`, or a tool
- *   name is reserved.
+ * @throws TypeError if an operation has the name `list_tools`, `get_input_requests`,
+ *   or `provide_input`, or a tool name is reserved.
  */
 export function serviceHandler<Ops extends OperationMap>(handler: ServiceHandler<Ops>): ServiceHandler<Ops> {
   const { definition } = handler;
@@ -76,11 +76,14 @@ export function serviceHandler<Ops extends OperationMap>(handler: ServiceHandler
   }
   const tools: Tool[] = [];
   for (const [key, operation] of Object.entries(definition.operations) as [string, OperationDefinition<any, any>][]) {
+    const name = operation.name || key;
+    if (RESERVED_OPERATIONS.includes(name)) {
+      throw new TypeError(`@temporalio/nexus-mcp: operation name "${name}" is reserved`);
+    }
     const marked = markedTools.get(handler.handlers[key] as object);
     if (marked === undefined) {
       continue;
     }
-    const name = operation.name || key;
     if (name.startsWith(RESERVED_PREFIX)) {
       throw new TypeError(`@temporalio/nexus-mcp: tool name "${name}" is reserved`);
     }

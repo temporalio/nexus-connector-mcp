@@ -28,7 +28,11 @@ import pydantic_core
 from mcp.shared.tool_name_validation import validate_and_warn_tool_name
 from mcp.types import Tool, ToolAnnotations
 
-from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
+from temporalio.nexusmcp._wire import (
+    LIST_TOOLS_OPERATION,
+    RESERVED_OPERATIONS,
+    is_tool_name,
+)
 
 __all__ = ["service", "service_handler", "tool"]
 
@@ -66,19 +70,22 @@ def service(cls: ServiceT) -> ServiceT:
 
     Raises:
         TypeError: If it is applied above ``@nexusrpc.service``, or the class
-            already declares ``list_tools``.
+            declares ``list_tools``, ``get_input_requests``, or
+            ``provide_input``.
     """
     if nexusrpc.get_service_definition(cls) is not None:
         raise TypeError(
             f"{cls.__name__}: apply @nexusmcp.service below @nexusrpc.service"
         )
-    if LIST_TOOLS_OPERATION in vars(cls) or LIST_TOOLS_OPERATION in getattr(
-        cls, "__annotations__", {}
-    ):
-        raise TypeError(
-            f"{cls.__name__} must not declare {LIST_TOOLS_OPERATION}; "
-            "@nexusmcp.service adds it"
-        )
+    declared = {*vars(cls), *getattr(cls, "__annotations__", {})}
+    declared.update(
+        op.name for op in vars(cls).values() if isinstance(op, nexusrpc.Operation)
+    )
+    for name in RESERVED_OPERATIONS:
+        if name in declared:
+            raise TypeError(
+                f"{cls.__name__} must not declare {name}; the name is reserved"
+            )
     _accept_any_input(cls)
     setattr(
         cls,
@@ -143,8 +150,9 @@ def service_handler(
     Apply it below ``@nexusrpc.handler.service_handler``. Use it bare or with
     arguments. The service definition needs ``@nexusmcp.service``.
 
-    It checks each marked operation when the class is built. A tool name must
-    not be ``list_tools`` and must not start with ``__temporal_``. A tool name
+    No operation can have the name ``list_tools``, ``get_input_requests``, or
+    ``provide_input``. It checks each marked operation when the class is built.
+    A tool name must not start with ``__temporal_``. A tool name
     that does not follow the MCP naming rules logs a warning. The input type
     must have an object JSON schema.
 
@@ -159,7 +167,7 @@ def service_handler(
     Raises:
         TypeError: If it is applied above
             ``@nexusrpc.handler.service_handler``.
-        ValueError: If a tool name is reserved, or a tool input type has no
+        ValueError: If an operation or tool name is reserved, or a tool input type has no
             object JSON schema.
     """
     # The Literal type allows only "marked". Untyped callers can pass other
@@ -193,6 +201,8 @@ def _service_handler(cls: HandlerT) -> HandlerT:
             _check_tool_name(op.name)
             _input_schema(op.name, op.input_type)
             _object_schema(op.output_type, tool_name=op.name)
+        elif op is not None and op.name in RESERVED_OPERATIONS:
+            raise ValueError(f"Operation name {op.name!r} is reserved")
 
     @nexusrpc.handler.sync_operation(name=LIST_TOOLS_OPERATION)
     async def list_tools(
