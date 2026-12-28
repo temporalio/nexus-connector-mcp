@@ -1,7 +1,9 @@
 package mcpwire
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -104,6 +106,23 @@ func ClientSupportsTasks(meta mcp.Meta) bool {
 	extensions, _ := caps["extensions"].(map[string]any)
 	_, ok := extensions[TasksExtension]
 	return ok
+}
+
+// DecodeHeaderValue decodes the value of an Mcp-Name or Mcp-Param-* header. A
+// client sends a value that is not safe in an HTTP header as =?base64?{value}?=.
+// ok is false if the Base64 is not valid.
+//
+// TODO(long-nt-tran): use the SDK decoder when the SDK exports it.
+func DecodeHeaderValue(value string) (decoded string, ok bool) {
+	encoded, found := strings.CutPrefix(value, "=?base64?")
+	if !found {
+		return value, true
+	}
+	if encoded, found = strings.CutSuffix(encoded, "?="); !found {
+		return value, true
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	return string(raw), err == nil
 }
 
 // MissingTasksCapability answers a task method from a client that did not

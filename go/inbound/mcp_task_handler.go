@@ -29,6 +29,11 @@ var errUnknownTask = &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "u
 // TODO(long-nt-tran): register these with the SDK task API when the SDK
 // supports the tasks extension. SDK v1.8.0 has none, so they are custom
 // methods.
+//
+// TODO(long-nt-tran): return -32021 when a client without the tasks extension
+// asks for task notifications in subscriptions/listen. The SDK drops the task
+// IDs from the request. See
+// https://github.com/modelcontextprotocol/go-sdk/issues/1559.
 func addTaskMethods(s *mcp.Server, c *connector) error {
 	if err := mcp.AddReceivingCustomMethod(s, "tasks/get", c.taskMethod(func(ctx context.Context, id string) (mcp.Result, error) {
 		return c.getTask(ctx, id)
@@ -45,12 +50,15 @@ func addTaskMethods(s *mcp.Server, c *connector) error {
 	}))
 }
 
-// taskMethod returns a tasks/* method that runs fn after the capability check
-// and the task ID check.
+// taskMethod returns a tasks/* method that runs fn after the capability check,
+// the Mcp-Name check, and the task ID check.
 func (c *connector) taskMethod(fn func(ctx context.Context, id string) (mcp.Result, error)) func(context.Context, *mcp.ServerSession, *mcpwire.TaskIDParams) (mcp.Result, error) {
 	return func(ctx context.Context, _ *mcp.ServerSession, p *mcpwire.TaskIDParams) (mcp.Result, error) {
 		if !mcpwire.ClientSupportsTasks(p.Meta) {
 			return nil, mcpwire.MissingTasksCapability
+		}
+		if err := checkTaskName(ctx, p.TaskID); err != nil {
+			return nil, err
 		}
 		if err := checkOperationID(p.TaskID, c.owner(ctx)); err != nil {
 			return nil, c.taskError(ctx, p.TaskID, err)
@@ -61,6 +69,29 @@ func (c *connector) taskMethod(fn func(ctx context.Context, id string) (mcp.Resu
 		}
 		return result, nil
 	}
+}
+
+// checkTaskName checks that the Mcp-Name header of a tasks/* request is the task
+// ID id. A gateway can route or authorize a request on the header, so the header
+// and the body must not name different tasks.
+//
+// A request without the header passes, although the tasks extension requires it.
+// The MCP Go SDK client does not send it for custom methods.
+//
+// TODO(long-nt-tran): leave this check to the SDK when the SDK supports the tasks
+// extension. MCP requires HTTP status 400 for this error, but SDK v1.9.1 sends
+// status 200 for it when a method returns it.
+func checkTaskName(ctx context.Context, id string) error {
+	extra := requestExtra(ctx)
+	if extra == nil {
+		return nil
+	}
+	for _, value := range extra.Header.Values("Mcp-Name") {
+		if name, ok := mcpwire.DecodeHeaderValue(value); !ok || name != id {
+			return &jsonrpc.Error{Code: mcp.CodeHeaderMismatch, Message: "header mismatch: the Mcp-Name header does not match taskId"}
+		}
+	}
+	return nil
 }
 
 // getTask maps the operation state to a tasks/get result. It reads the result
@@ -105,7 +136,8 @@ func (c *connector) getTask(ctx context.Context, id string) (*mcpwire.GetTaskRes
 	return out, nil
 }
 
-// cancelTask cancels the operation of the task.
+// cancelTask cancels the operation of the task. It also acknowledges a task that
+// is already done or already has a cancel request.
 func (c *connector) cancelTask(ctx context.Context, id string) (mcp.Result, error) {
 	if err := c.ops.cancel(ctx, id, "cancelled by MCP client"); err != nil {
 		return nil, err

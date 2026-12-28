@@ -1,9 +1,13 @@
 package inbound
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +207,14 @@ func TestTaskMethodsOverMCPClient(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{ids["slow"]}, fake.cancelled)
 
+	// A task that already has a cancel request, or that is done, gets the same
+	// acknowledgement.
+	for _, name := range []string{"slow", "lookup"} {
+		ack, err := mcp.CallCustomMethod[*mcpwire.TaskIDParams, *mcpwire.GetTaskResult](t.Context(), session, "tasks/cancel", params(ids[name]))
+		require.NoError(t, err, name)
+		require.Equal(t, "complete", ack.ResultType, name)
+	}
+
 	_, err = mcp.CallCustomMethod[*mcpwire.TaskIDParams, *mcpwire.AckResult](t.Context(), session, "tasks/update", params(ids["slow"]))
 	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcCode(err))
 
@@ -227,6 +239,74 @@ func TestTaskMethodsOverMCPClient(t *testing.T) {
 		params(newOperationID("mcp-inbound-stdio-svc-a-ep-a-lookup", ownerHash(alice))))
 	require.EqualValues(t, jsonrpc.CodeInvalidParams, rpcCode(err))
 	require.Contains(t, logs.String(), `reason="operation not found"`)
+}
+
+func TestTaskMethodsCheckNameHeader(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeClient()
+	server, err := NewServer(Options{Client: fake, Services: []Service{svcA}})
+	require.NoError(t, err)
+	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
+	))
+	defer httpServer.Close()
+
+	// The tool name is not ASCII, so a client must send the task ID in Base64.
+	id := newOperationID("mcp-inbound-stdio-svc-a-ep-a-löokup", "")
+	fake.operations[id] = &fakeHandle{parent: fake, id: id, operation: "slow"}
+	encode := func(s string) string { return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?=" }
+
+	// send returns the JSON-RPC error code of the response, or 0.
+	send := func(method string, names ...string) int64 {
+		meta := tasksMeta()
+		meta[mcp.MetaKeyProtocolVersion] = statelessProtocolVersion
+		meta[mcp.MetaKeyClientInfo] = map[string]any{"name": "test-client", "version": "0.0.0"}
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": method,
+			"params": map[string]any{"taskId": id, "_meta": meta},
+		})
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, httpServer.URL, bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Mcp-Protocol-Version", statelessProtocolVersion)
+		req.Header.Set("Mcp-Method", method)
+		req.Header["Mcp-Name"] = names
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var response struct {
+			Result json.RawMessage `json:"result"`
+			Error  struct {
+				Code int64 `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&response))
+		require.Equal(t, response.Error.Code == 0, response.Result != nil)
+		return response.Error.Code
+	}
+
+	for _, method := range []string{"tasks/get", "tasks/cancel", "tasks/update"} {
+		for name, names := range map[string][]string{
+			"other ID":        {"other"},
+			"empty":           {""},
+			"other in Base64": {encode("other")},
+			"invalid Base64":  {"=?base64?*?="},
+			"second is other": {encode(id), "other"},
+		} {
+			require.EqualValues(t, mcp.CodeHeaderMismatch, send(method, names...), "%s: %s", method, name)
+		}
+	}
+	require.Empty(t, fake.cancelled)
+
+	require.Zero(t, send("tasks/get", encode(id)))
+	// The Go SDK client does not send the header.
+	require.Zero(t, send("tasks/get"))
+	require.Zero(t, send("tasks/cancel", encode(id)))
+	require.Equal(t, []string{id}, fake.cancelled)
 }
 
 func TestCallerIdentityFromTokenInfoReachesTaskMethods(t *testing.T) {
