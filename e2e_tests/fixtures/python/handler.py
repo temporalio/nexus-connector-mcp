@@ -18,7 +18,7 @@ from temporalio import nexus, nexusmcp
 from temporalio.client import Client, WorkflowUpdateStage
 from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.worker import Worker
-from workflows import EchoWorkflow, KeeperWorkflow, SlowWorkflow
+from workflows import EchoWorkflow, ImageWorkflow, KeeperWorkflow, SlowWorkflow
 
 
 @nexusrpc.service(name=SERVICE)
@@ -37,6 +37,7 @@ class ContractService:
         name="renamed_echo"
     )
     custom_async: nexusrpc.Operation[Input, Output]
+    image: nexusrpc.Operation[Input, nexusmcp.ToolResult]
     fail: nexusrpc.Operation[Input, Output]
     slow: nexusrpc.Operation[Input, Output]
 
@@ -144,6 +145,13 @@ class ContractHandler:
     def custom_async(self) -> nexusrpc.handler.OperationHandler[Input, Output]:
         return _CustomAsync()
 
+    @nexusmcp.tool(description="Return an image from a Workflow run.")
+    @nexus.workflow_run_operation
+    async def image(
+        self, ctx: nexus.WorkflowRunOperationContext, input: Input
+    ) -> nexus.WorkflowHandle[nexusmcp.ToolResult]:
+        return await ctx.start_workflow(ImageWorkflow.run, input, id=ctx.request_id)
+
     @nexusmcp.tool(description="Fail the operation.")
     @nexusrpc.handler.sync_operation
     async def fail(
@@ -193,7 +201,7 @@ async def main() -> None:
         client,
         task_queue=args.task_queue,
         nexus_service_handlers=[ContractHandler(args.task_queue)],
-        workflows=[EchoWorkflow, KeeperWorkflow, SlowWorkflow],
+        workflows=[EchoWorkflow, ImageWorkflow, KeeperWorkflow, SlowWorkflow],
         activities=[echo_activity],
     )
     async with worker:

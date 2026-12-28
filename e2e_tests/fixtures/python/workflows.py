@@ -10,8 +10,11 @@ from datetime import timedelta
 from typing import Any
 
 from contract import Input, Output
-from temporalio import workflow
+from temporalio import nexusmcp, workflow
 from temporalio.nexusmcp.workflow import NexusMCPClient, NexusOperationConfig
+
+with workflow.unsafe.imports_passed_through():
+    from mcp.types import CallToolResult, ImageContent, TextContent
 
 
 @workflow.defn(name="EchoWorkflow")
@@ -48,6 +51,23 @@ class SlowWorkflow:
         """Sleep for an hour."""
         await asyncio.sleep(timedelta(hours=1).total_seconds())
         return Output(message=input.message, kind="workflow")
+
+
+@workflow.defn(name="ImageWorkflow")
+class ImageWorkflow:
+    """Returns an image and the input message."""
+
+    @workflow.run
+    async def run(self, input: Input) -> nexusmcp.ToolResult:
+        """Return an MCP tool result. The image data is "png" in Base64."""
+        return nexusmcp.tool_result(
+            CallToolResult(
+                content=[
+                    ImageContent(type="image", data="cG5n", mime_type="image/png"),
+                    TextContent(type="text", text=input.message),
+                ]
+            )
+        )
 
 
 @dataclass

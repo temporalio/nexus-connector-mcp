@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nexus-rpc/sdk-go/nexus"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/nexus-mcp/nexusmcp"
@@ -133,6 +134,14 @@ func SlowWorkflow(ctx workflow.Context, _ contract.Input) (contract.Output, erro
 	return contract.Output{}, err
 }
 
+// ImageWorkflow returns an image and the input message.
+func ImageWorkflow(_ workflow.Context, in contract.Input) (nexusmcp.ToolResult, error) {
+	return nexusmcp.ToolResult{Content: []mcp.Content{
+		&mcp.ImageContent{MIMEType: contract.ImageType, Data: []byte(contract.ImageData)},
+		&mcp.TextContent{Text: in.Message},
+	}}, nil
+}
+
 // EchoActivity echoes its input.
 func EchoActivity(_ context.Context, in contract.Input) (contract.Output, error) {
 	return contract.Output{Message: in.Message, Kind: contract.KindActivity}, nil
@@ -183,6 +192,10 @@ func newContractService(taskQueue string) (*nexus.Service, error) {
 		func(_ context.Context, _ contract.Input, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
 			return client.StartWorkflowOptions{ID: opts.RequestID}, nil
 		})
+	image := temporalnexus.NewWorkflowRunOperation(contract.Image, ImageWorkflow,
+		func(_ context.Context, _ contract.Input, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+			return client.StartWorkflowOptions{ID: opts.RequestID}, nil
+		})
 	fail := nexus.NewSyncOperation(contract.Fail, func(_ context.Context, in contract.Input, _ nexus.StartOperationOptions) (contract.Output, error) {
 		return contract.Output{}, nexus.NewOperationFailedErrorf("failed: %s", in.Message)
 	})
@@ -201,6 +214,7 @@ func newContractService(taskQueue string) (*nexus.Service, error) {
 		nexusmcp.Tool(temporalSync, nexusmcp.ToolOptions{Description: "Echo the message in a sync Temporal operation."}),
 		nexusmcp.Tool(renamedEcho, nexusmcp.ToolOptions{Description: "Echo the message in a Workflow run with its own operation name."}),
 		nexusmcp.Tool[contract.Input, contract.Output](&customAsync{}, nexusmcp.ToolOptions{Description: "Start a custom async operation."}),
+		nexusmcp.Tool(image, nexusmcp.ToolOptions{Description: "Return an image from a Workflow run."}),
 		nexusmcp.Tool(fail, nexusmcp.ToolOptions{Description: "Fail the operation."}),
 		nexusmcp.Tool(slow, nexusmcp.ToolOptions{Description: "Run a Workflow for an hour."}),
 	)
@@ -219,6 +233,7 @@ func StartHandler(ctx context.Context, c client.Client, taskQueue string) (func(
 	w.RegisterWorkflowWithOptions(EchoWorkflow, workflow.RegisterOptions{Name: contract.EchoWorkflowName})
 	w.RegisterWorkflowWithOptions(KeeperWorkflow, workflow.RegisterOptions{Name: contract.KeeperWorkflowName})
 	w.RegisterWorkflowWithOptions(SlowWorkflow, workflow.RegisterOptions{Name: contract.SlowWorkflowName})
+	w.RegisterWorkflowWithOptions(ImageWorkflow, workflow.RegisterOptions{Name: contract.ImageWorkflowName})
 	w.RegisterActivityWithOptions(EchoActivity, activity.RegisterOptions{Name: contract.EchoActivityName})
 	if err := w.Start(); err != nil {
 		return nil, err

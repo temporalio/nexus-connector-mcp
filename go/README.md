@@ -64,6 +64,35 @@ func main() {
 - `list_tools` lists only the operations passed to `nexusmcp.Tool`. Register other operations with
   `svc.Register`.
 
+### Return images and other content
+
+An operation that returns an object gives structured content and its JSON text. Other outputs give
+text. To return images, audio, resource links, or an error with structured content, use
+`nexusmcp.ToolResult` as the output type. It has the fields of `mcp.CallToolResult`.
+
+```go
+func ChartWorkflow(ctx workflow.Context, input ChartInput) (nexusmcp.ToolResult, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: time.Minute})
+	var png []byte
+	if err := workflow.ExecuteActivity(ctx, DrawChart, input).Get(ctx, &png); err != nil {
+		return nexusmcp.ToolResult{}, err
+	}
+	return nexusmcp.ToolResult{Content: []mcp.Content{
+		&mcp.ImageContent{MIMEType: "image/png", Data: png},
+		&mcp.TextContent{Text: "Sales by month"},
+	}}, nil
+}
+```
+
+- Operations, Workflows, Activities, and Updates can return it.
+- The tool has no output schema.
+- `StructuredContent` must be a JSON object. Some MCP clients reject other values.
+- With `IsError`, the client gets a tool error, but the Nexus operation completes. To
+  fail the operation, return an error from the Workflow, or `nexus.NewOperationFailedErrorf` from a
+  sync operation.
+- The result counts against the Temporal payload size limit. For a large file, return an
+  `mcp.ResourceLink` with a URL that the client can open. The connector does not serve resources.
+
 ## Serve tools to MCP clients
 
 `inbound.NewServer` returns a standard `*mcp.Server`. Serve it with an MCP SDK transport.
