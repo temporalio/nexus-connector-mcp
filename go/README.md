@@ -184,6 +184,18 @@ page.
 - Middleware that changes a tool in a `tools/list` result must replace nested values, such as
   `InputSchema` and `Meta`. The cache shares them, so do not change them in place.
 
+### Parameter headers
+
+A tool can mark an argument with `x-mcp-header` in its input schema. MCP clients on `2026-07-28` then
+also send the argument as an `Mcp-Param-*` HTTP header, so a gateway can route on it. The connector
+rejects a call with the error `-32020` if a header is missing or does not match the argument.
+
+- The check uses the last tool list, as `tools/call` does. If a service changes an annotation, calls
+  are checked against the old one until the connector reads the list again. The first call after the
+  TTL starts that read, but is still checked against the old annotation.
+- Middleware must not change the `x-mcp-header` annotations in a `tools/list` result. The check uses
+  the annotations of the service.
+
 ### Tasks
 
 Clients that declare the MCP tasks extension can get a task while the operation runs. The task ID

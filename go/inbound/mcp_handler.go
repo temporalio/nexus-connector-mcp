@@ -439,10 +439,14 @@ func (c *connector) callTool(ctx context.Context, prefix string, req *mcp.CallTo
 			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "arguments must be a JSON object, not null"}
 		}
 	}
-	r, operation, err := c.resolveTool(ctx, prefix, req.Params.Name)
+	tool, err := c.resolveTool(ctx, prefix, req.Params.Name)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkParamHeaders(ctx, tool.tool, args); err != nil {
+		return nil, err
+	}
+	r, operation := tool.route, tool.operation
 	h, err := r.nexus.start(ctx, operationID(r, prefix, operation, c.owner(ctx)), operation, args, 0)
 	if err != nil {
 		return mcpwire.Error(err.Error()), nil
@@ -481,15 +485,14 @@ func unknownTool(name string) *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 }
 
-// resolveTool returns the route and the operation of the tool that the client
-// calls name.
+// resolveTool returns the tool that the client calls name.
 //
 // It reads the merged tool list, so a client can start only the operations
 // that list_tools returns. A service can have other operations, and a name that
 // is not in the list is an unknown tool. The list has no reserved operations,
 // so a name with the prefix that looks like a reserved operation, such as
 // "list_tools" for the tool "tools" of the service "list", is a tool.
-func (c *connector) resolveTool(ctx context.Context, prefix, name string) (*route, string, error) {
+func (c *connector) resolveTool(ctx context.Context, prefix, name string) (routedTool, error) {
 	var tool routedTool
 	var ok bool
 	var err error
@@ -502,12 +505,12 @@ func (c *connector) resolveTool(ctx context.Context, prefix, name string) (*rout
 		tool, ok, err = c.cache.find(ctx, name)
 	}
 	if err != nil {
-		return nil, "", err
+		return routedTool{}, err
 	}
 	if !ok {
-		return nil, "", unknownTool(name)
+		return routedTool{}, unknownTool(name)
 	}
-	return tool.route, tool.operation, nil
+	return tool, nil
 }
 
 // toCallToolResult maps a closed operation to an MCP tool result. A failed
