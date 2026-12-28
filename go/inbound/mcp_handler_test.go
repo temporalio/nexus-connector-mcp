@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -184,15 +185,24 @@ func (h *fakeHandle) Describe(context.Context, client.DescribeNexusOperationOpti
 	return d, nil
 }
 
+// Cancel returns the errors that Temporal returns for an operation that does not
+// exist, that is closed, or that already has a cancel request.
 func (h *fakeHandle) Cancel(ctx context.Context, _ client.CancelNexusOperationOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if h.missing {
-		return serviceerror.NewNotFound("operation not found")
+	d, err := h.Describe(ctx, client.DescribeNexusOperationOptions{})
+	if err != nil {
+		return err
+	}
+	if d.Status != enumspb.NEXUS_OPERATION_EXECUTION_STATUS_RUNNING {
+		return serviceerror.NewFailedPrecondition("operation already completed")
 	}
 	h.parent.mu.Lock()
 	defer h.parent.mu.Unlock()
+	if slices.Contains(h.parent.cancelled, h.id) {
+		return serviceerror.NewFailedPrecondition("cancellation already requested")
+	}
 	h.parent.cancelled = append(h.parent.cancelled, h.id)
 	return nil
 }

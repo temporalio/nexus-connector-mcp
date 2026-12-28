@@ -163,7 +163,10 @@ func TestTaskCancelCancelsTheOperation(t *testing.T) {
 	require.Equal(t, "task", created.ResultType)
 
 	require.NoError(t, client.CancelTask(ctx, created.TaskID))
+	// Each later cancel is also acknowledged.
+	require.NoError(t, client.CancelTask(ctx, created.TaskID))
 	waitForTask(ctx, t, client, created.TaskID, "cancelled")
+	require.NoError(t, client.CancelTask(ctx, created.TaskID))
 	requireWorkflowStatus(ctx, t, contract.SlowWorkflowID(message), enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
 }
 

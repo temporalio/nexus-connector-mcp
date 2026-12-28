@@ -73,7 +73,7 @@ func (c TaskClient) CancelTask(ctx context.Context, taskID string) error {
 }
 
 func (c TaskClient) taskMethod(ctx context.Context, method, taskID string) (Task, error) {
-	raw, err := c.call(ctx, method, "", map[string]any{"taskId": taskID})
+	raw, err := c.call(ctx, method, taskID, map[string]any{"taskId": taskID})
 	if err != nil {
 		return Task{}, err
 	}

@@ -97,7 +97,7 @@ func main() {
 | `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
 | `tools/call` | Starts the operation of the tool on its service and waits for its result. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. |
-| `tasks/cancel` | Cancels the operation. |
+| `tasks/cancel` | Cancels the operation. Does nothing if the operation is already closed. |
 
 Each tool call starts a standalone Nexus operation in the namespace of `Client`. The Nexus endpoint
 must allow that namespace as a caller. A failed operation returns a tool result with `isError` set.

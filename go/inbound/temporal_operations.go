@@ -101,9 +101,15 @@ func (o operations) read(ctx context.Context, id string, budget time.Duration) (
 	return wait(ctx, o.handle(id), budget)
 }
 
-// cancel asks Nexus to cancel the operation with the operation ID id.
+// cancel asks Nexus to cancel the operation with the operation ID id. It does
+// nothing if the operation is closed or already has a cancel request. Temporal
+// returns FailedPrecondition for both.
 func (o operations) cancel(ctx context.Context, id, reason string) error {
-	return notFound(cancelOperation(ctx, o.handle(id), reason))
+	err := cancelOperation(ctx, o.handle(id), reason)
+	if _, ok := errors.AsType[*serviceerror.FailedPrecondition](err); ok {
+		return nil
+	}
+	return notFound(err)
 }
 
 // notFound returns errOperationNotFound for a Temporal not-found error, and
