@@ -19,8 +19,10 @@ upstream tool and gets back an MCP tool result. The proxy sets this key to
 result. The inbound connector and the Workflow client remove the key and return
 the result as the upstream server sent it.
 
-A Nexus tool that is not behind the proxy returns plain data. The inbound
-connector and the Workflow client wrap that data in a new MCP tool result.
+A Nexus tool that is not behind the proxy can also return an MCP tool result.
+:func:`temporalio.nexusmcp.tool_result` sets this key on it. A result without
+the key is plain data. The inbound connector and the Workflow client wrap that
+data in a new MCP tool result.
 """
 
 RESULT_FORMAT_MCP = "mcp"

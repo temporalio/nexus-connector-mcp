@@ -76,6 +76,7 @@ Subprocess fixtures:
 | | `TestCustomAsyncHandler` | MCP tasks client × each handler | A custom async handler returns a working task. |
 | `inbound_modes_test.go` | `TestToolCall…`, `TestReturnTask…`, `TestTaskCancel…`, `TestClientCancel…`, `TestUnknownTool…` | MCP tasks client × Go handler. `TestUnknownToolFromMCPClient`: `go-mcp` × each handler. | Tasks, the wait budget, cancellation, unknown tools. |
 | `cross_language_test.go` | `TestCrossLanguage` | Each caller × each handler | Sync, Workflow run, failure. |
+| | `TestToolResult` | Each caller × each handler | A tool that returns an MCP tool result. The caller gets the image and the text. |
 | | `TestDuplicateToolNames` | `python`, `typescript` × `tool-lists` | A duplicate tool name fails the caller with a non-retryable error. |
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
 | `operation_options_test.go` | `TestNexusOperationOptions`, `TestNexusOperationTimeout` | `python`, `typescript` × Go handler | Operation timeouts in the caller history. A timeout gives a tool error. |

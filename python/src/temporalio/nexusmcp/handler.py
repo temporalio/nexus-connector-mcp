@@ -26,8 +26,9 @@ import nexusrpc.handler
 import pydantic
 import pydantic_core
 from mcp.shared.tool_name_validation import validate_and_warn_tool_name
-from mcp.types import Tool, ToolAnnotations
+from mcp.types import CallToolResult, Tool, ToolAnnotations
 
+from temporalio.nexusmcp._result import ToolResult
 from temporalio.nexusmcp._wire import LIST_TOOLS_OPERATION, is_tool_name
 
 __all__ = ["service", "service_handler", "tool"]
@@ -146,7 +147,9 @@ def service_handler(
     It checks each marked operation when the class is built. A tool name must
     not be ``list_tools`` and must not start with ``__temporal_``. A tool name
     that does not follow the MCP naming rules logs a warning. The input type
-    must have an object JSON schema.
+    must have an object JSON schema. The output type must not be
+    ``CallToolResult``, because it would reach the client as JSON text. Use
+    :func:`temporalio.nexusmcp.tool_result` instead.
 
     Args:
         cls: The Nexus service handler class.
@@ -159,8 +162,8 @@ def service_handler(
     Raises:
         TypeError: If it is applied above
             ``@nexusrpc.handler.service_handler``.
-        ValueError: If a tool name is reserved, or a tool input type has no
-            object JSON schema.
+        ValueError: If a tool name is reserved, a tool input type has no
+            object JSON schema, or a tool output type is ``CallToolResult``.
     """
     # The Literal type allows only "marked". Untyped callers can pass other
     # values, so check at run time too.
@@ -192,6 +195,11 @@ def _service_handler(cls: HandlerT) -> HandlerT:
         if op is not None and _tool_options(method) is not None:
             _check_tool_name(op.name)
             _input_schema(op.name, op.input_type)
+            if op.output_type is CallToolResult:
+                raise ValueError(
+                    f"Tool {op.name!r} returns CallToolResult; "
+                    "return nexusmcp.tool_result(...) instead"
+                )
             _object_schema(op.output_type, tool_name=op.name)
 
     @nexusrpc.handler.sync_operation(name=LIST_TOOLS_OPERATION)
@@ -320,12 +328,13 @@ def _object_schema(
 ) -> dict[str, Any] | None:
     """Return the output schema of a tool.
 
-    Only object outputs have one. Other outputs become text content. A type
+    Only object outputs have one. Other outputs become text content, and a
+    ToolResult is already an MCP tool result. A type
     that has no schema gives no output schema. Many MCP servers have no
     usable output schema, so this is not an error. With tool_name set, it is
     logged as a warning.
     """
-    if output_type in (None, type(None), Any):
+    if output_type in (None, type(None), Any, ToolResult):
         return None
     try:
         # The data converter writes the output, so the schema describes what

@@ -73,6 +73,49 @@ Register `WeatherHandler()` on a Worker with `nexus_service_handlers` as usual.
 - `list_tools` lists only the operations marked with `@nexusmcp.tool`.
 - `@nexusmcp.tool` also takes `title`, `annotations`, and `meta`.
 
+### Return images and other content
+
+An operation that returns an object gives structured content and its JSON text. Other outputs give
+text. To return images, audio, resource links, or an error with structured content, return
+`nexusmcp.tool_result` with an MCP `CallToolResult`. The output type is `nexusmcp.ToolResult`.
+
+```python
+from datetime import timedelta
+
+from temporalio import nexusmcp, workflow
+
+with workflow.unsafe.imports_passed_through():
+    from mcp.types import CallToolResult, ImageContent, TextContent
+
+
+@workflow.defn
+class ChartWorkflow:
+    @workflow.run
+    async def run(self, input: ChartInput) -> nexusmcp.ToolResult:
+        png_base64 = await workflow.execute_activity(
+            draw_chart, input, start_to_close_timeout=timedelta(minutes=1)
+        )
+        return nexusmcp.tool_result(
+            CallToolResult(
+                content=[
+                    ImageContent(type="image", data=png_base64, mime_type="image/png"),
+                    TextContent(type="text", text="Sales by month"),
+                ]
+            )
+        )
+```
+
+- Operations, Workflows, Activities, and Updates can return it.
+- In Workflow code, import `mcp.types` with `imports_passed_through`. The Workflow sandbox rejects a
+  normal import of it.
+- The tool has no output schema.
+- `structured_content` must be a JSON object. Some MCP clients reject other values.
+- With `is_error`, the client gets a tool error, but the Nexus operation completes. To fail
+  the operation, raise `ApplicationError` in a Workflow, or `nexusrpc.OperationError` in a sync
+  operation.
+- The result counts against the Temporal payload size limit. For a large file, return a
+  `ResourceLink` with a URL that the client can open. The connector does not serve resources.
+
 ## Serve tools to MCP clients
 
 The inbound connector is in the Go module. It serves the tools of a Nexus service in any

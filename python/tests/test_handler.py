@@ -19,7 +19,7 @@ import nexusrpc
 import nexusrpc.handler
 import pydantic
 import pytest
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ToolAnnotations
 
 # Pydantic needs the typing_extensions TypedDict on Python < 3.12.
 from typing_extensions import TypedDict
@@ -516,6 +516,16 @@ def test_non_object_input_types_are_rejected(input_type: Any) -> None:
 def test_non_object_output_types_have_no_schema(output_type: Any) -> None:
     # These outputs become text content.
     assert "outputSchema" not in _tool_for(LookupInput, output_type)
+
+
+def test_tool_result_output_has_no_schema() -> None:
+    assert "outputSchema" not in _tool_for(LookupInput, nexusmcp.ToolResult)
+
+
+def test_call_tool_result_output_is_rejected() -> None:
+    # It has no format key, so it would reach the client as JSON text.
+    with pytest.raises(ValueError, match=r"return nexusmcp\.tool_result"):
+        _tool_for(LookupInput, CallToolResult)
 
 
 class _PayloadSerializer:

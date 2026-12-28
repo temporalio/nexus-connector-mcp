@@ -26,6 +26,8 @@ type CallResult struct {
 	IsError bool
 	// StructuredContent is the structured content of the result.
 	StructuredContent json.RawMessage
+	// Content is the content blocks of the result.
+	Content json.RawMessage
 	// Text is the text of the first content block.
 	Text string
 	// WorkflowID is the ID of the caller Workflow. It is empty for the go-mcp
@@ -75,9 +77,7 @@ type callOutput struct {
 	Result struct {
 		IsError           bool            `json:"isError"`
 		StructuredContent json.RawMessage `json:"structuredContent"`
-		Content           []struct {
-			Text string `json:"text"`
-		} `json:"content"`
+		Content           json.RawMessage `json:"content"`
 	} `json:"result"`
 }
 
@@ -119,10 +119,17 @@ func (e *Env) CallFromWorkflow(ctx context.Context, caller string, call Workflow
 		Tools:             out.Tools,
 		IsError:           out.Result.IsError,
 		StructuredContent: out.Result.StructuredContent,
+		Content:           out.Result.Content,
 		WorkflowID:        workflowID,
 	}
-	if len(out.Result.Content) > 0 {
-		result.Text = out.Result.Content[0].Text
+	var content []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(out.Result.Content, &content); err != nil {
+		return result, fmt.Errorf("decode content: %w", err)
+	}
+	if len(content) > 0 {
+		result.Text = content[0].Text
 	}
 	return result, nil
 }
@@ -155,6 +162,9 @@ func (e *Env) callThroughConnector(ctx context.Context, endpoint, service, tool 
 		if result.StructuredContent, err = json.Marshal(called.StructuredContent); err != nil {
 			return CallResult{}, err
 		}
+	}
+	if result.Content, err = json.Marshal(called.Content); err != nil {
+		return CallResult{}, err
 	}
 	if len(called.Content) > 0 {
 		if text, ok := called.Content[0].(*mcp.TextContent); ok {

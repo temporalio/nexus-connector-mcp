@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
@@ -48,6 +49,36 @@ func TestCrossLanguage(t *testing.T) {
 					require.Equal(t, contract.Expected(operation, message), got)
 				})
 			}
+		}
+	}
+}
+
+// TestToolResult calls a tool of each handler language that returns an MCP tool
+// result, from each caller. The caller gets the content of the handler.
+func TestToolResult(t *testing.T) {
+	t.Parallel()
+
+	for _, caller := range harness.Callers {
+		for _, lang := range harness.Langs {
+			t.Run(caller+"/"+lang, func(t *testing.T) {
+				t.Parallel()
+				endpoint, err := env.Handler(lang)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
+				defer cancel()
+
+				message := "from " + caller + " to " + lang
+				result, err := env.CallTool(ctx, caller, endpoint, contract.Service, contract.Image, contract.Input{Message: message})
+				require.NoError(t, err)
+				require.False(t, result.IsError, "tool error: %s", result.Text)
+				require.Empty(t, result.StructuredContent)
+				want, err := json.Marshal([]mcp.Content{
+					&mcp.ImageContent{MIMEType: contract.ImageType, Data: []byte(contract.ImageData)},
+					&mcp.TextContent{Text: message},
+				})
+				require.NoError(t, err)
+				require.JSONEq(t, string(want), string(result.Content))
+			})
 		}
 	}
 }

@@ -32,6 +32,8 @@ import type {
 import * as z from 'zod';
 import { LIST_TOOLS_OPERATION, RESERVED_PREFIX } from './wire.js';
 
+export { toolResult, type ToolResult } from './result.js';
+
 type JSONObjectSchema = Tool['inputSchema'];
 
 /**
@@ -111,7 +113,7 @@ export interface ToolOptions<I, O> {
    * empty-object schema, and MCP callers send `{}` as the input.
    */
   inputSchema: z.ZodType<I>;
-  /** Output schema. Omit it for text outputs. */
+  /** Output schema. Omit it for text outputs and for {@link ToolResult}. */
   outputSchema?: z.ZodType<O>;
   /** Display label for the tool. */
   title?: string;

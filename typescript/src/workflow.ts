@@ -1,5 +1,6 @@
 /**
- * Call Nexus-backed MCP tools from Workflow code.
+ * Call Nexus-backed MCP tools from Workflow code, and return MCP tool results from
+ * Workflows that back tools.
  *
  * AI SDK bindings delegate `listTools` and `callTool` to {@link NexusMCPClient}.
  * The bindings live in `temporalio/ai-integrations`.
@@ -24,6 +25,8 @@ import {
   type StartNexusOperationOptions,
 } from '@temporalio/workflow';
 import { LIST_TOOLS_OPERATION, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
+
+export { toolResult, type ToolResult } from './result.js';
 
 // The outbound proxy uses the same default for its Activity timeout.
 const DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = '1 minute';

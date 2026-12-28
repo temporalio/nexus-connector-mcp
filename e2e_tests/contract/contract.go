@@ -31,6 +31,10 @@ const (
 	// complete. Tests use it to check that the connector returns a task.
 	CustomAsync = "custom_async"
 
+	// Image runs a Workflow that returns an MCP tool result: the image
+	// ImageData, and the input message as text.
+	Image = "image"
+
 	// Fail fails the operation.
 	Fail = "fail"
 	// Slow starts a Workflow that runs for an hour, with the ID
@@ -48,8 +52,14 @@ const (
 	EchoWorkflowName   = "EchoWorkflow"
 	KeeperWorkflowName = "KeeperWorkflow"
 	SlowWorkflowName   = "SlowWorkflow"
+	ImageWorkflowName  = "ImageWorkflow"
 	EchoActivityName   = "echo_activity"
 	EchoUpdateName     = "echo"
+
+	// ImageData and ImageType are the content of the image. The tests compare
+	// the bytes, so they do not have to be a valid image.
+	ImageData = "png"
+	ImageType = "image/png"
 )
 
 // Input is the input of every operation.
@@ -68,7 +78,7 @@ type Output struct {
 var EchoOperations = []string{SyncEcho, WorkflowRun, StartWorkflow, StartActivity, StartUpdate, TemporalSync, RenamedEcho}
 
 // Tools are the tool names that list_tools returns, in sorted order.
-var Tools = []string{CustomAsync, Fail, RenamedEcho, Slow, StartActivity, StartUpdate, StartWorkflow, SyncEcho, TemporalSync, WorkflowRun}
+var Tools = []string{CustomAsync, Fail, Image, RenamedEcho, Slow, StartActivity, StartUpdate, StartWorkflow, SyncEcho, TemporalSync, WorkflowRun}
 
 // kinds maps an echo operation to the primitive that backs it.
 var kinds = map[string]string{

@@ -65,6 +65,10 @@ func (*markedTool) isMarkedTool() {}
 // because other outputs become text content. A pointer or map output type
 // gets no output schema, because a nil output has no structured content.
 //
+// An output of type [ToolResult] is already an MCP tool result, so the tool has
+// no output schema. An mcp.CallToolResult output is an error, because it would
+// reach the client as JSON text.
+//
 // The schema describes the Go fields of a type. The data converter encodes
 // some types in another way: proto messages with protojson, types with JSON
 // or text marshalers, []byte as a base64 string, and fields with the json
@@ -72,8 +76,8 @@ func (*markedTool) isMarkedTool() {}
 // accepts any object. If the output type has one, the tool has no output
 // schema. Both cases are logged as a warning, and so is an output type
 // without a schema, because many MCP servers have no usable output schema.
-// [Register] returns the error if the input schema is not valid, or opts.Meta
-// cannot be encoded as JSON.
+// [Register] returns the error if the input schema is not valid, the output is an
+// mcp.CallToolResult, or opts.Meta cannot be encoded as JSON.
 func Tool[I, O any](op nexus.Operation[I, O], opts ToolOptions) MarkedTool {
 	if op == nil {
 		return &markedTool{err: errors.New("nexusmcp: Tool needs an operation")}
@@ -85,6 +89,9 @@ func Tool[I, O any](op nexus.Operation[I, O], opts ToolOptions) MarkedTool {
 	}
 	if reason != "" {
 		slog.Warn("nexusmcp: tool input schema accepts any object: cannot describe the input type", "tool", name, "reason", reason)
+	}
+	if elem(reflect.TypeFor[O]()) == callToolResultType {
+		return &markedTool{op: op, err: fmt.Errorf("nexusmcp: tool %q returns mcp.CallToolResult; return nexusmcp.ToolResult instead", name)}
 	}
 	// Check Meta now, so a value that cannot be encoded fails at Register, not
 	// at each list_tools.
@@ -156,7 +163,19 @@ func Register(svc *nexus.Service, tools ...MarkedTool) error {
 	return nil
 }
 
-var noValueType = reflect.TypeFor[nexus.NoValue]()
+var (
+	noValueType        = reflect.TypeFor[nexus.NoValue]()
+	toolResultType     = reflect.TypeFor[ToolResult]()
+	callToolResultType = reflect.TypeFor[mcp.CallToolResult]()
+)
+
+// elem returns the type that t points to, or t if t is not a pointer.
+func elem(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
 
 // inputSchema returns the JSON schema of an input type. If unsupportedType
 // reports a reason, the schema accepts any object, and inputSchema returns the
@@ -166,9 +185,7 @@ func inputSchema(t reflect.Type) (*jsonschema.Schema, string, error) {
 		return &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{}}, "", nil
 	}
 	// MCP arguments are objects, also when the operation takes a pointer.
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
+	t = elem(t)
 	if reason := unsupportedType(t, false); reason != "" && (t.Kind() == reflect.Struct || t.Kind() == reflect.Map) {
 		return &jsonschema.Schema{Type: "object"}, reason, nil
 	}
@@ -185,7 +202,7 @@ func inputSchema(t reflect.Type) (*jsonschema.Schema, string, error) {
 // outputSchema returns the JSON schema of an object output type, or nil. It
 // returns an error if the type has no JSON schema.
 func outputSchema(t reflect.Type) (*jsonschema.Schema, error) {
-	if t == noValueType || t.Kind() == reflect.Interface {
+	if t == noValueType || t.Kind() == reflect.Interface || elem(t) == toolResultType {
 		return nil, nil
 	}
 	// MCP has no schema for an output that can be null. A nil pointer and a
@@ -241,9 +258,7 @@ func unsupportedType(t reflect.Type, output bool) string {
 func unsupported(t reflect.Type, output bool, seen map[reflect.Type]bool) string {
 	// A pointer encodes as its element or as null. Check the element, so that
 	// *time.Time matches timeType.
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
+	t = elem(t)
 	if seen[t] {
 		return ""
 	}

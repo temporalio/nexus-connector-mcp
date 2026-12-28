@@ -3,10 +3,10 @@
 TypeScript package `@temporalio/nexus-mcp`. It exposes Temporal Nexus operations as MCP tools and
 calls them from Workflows.
 
-| Import                           | Purpose                                                           |
-| -------------------------------- | ----------------------------------------------------------------- |
-| `@temporalio/nexus-mcp`          | Mark Nexus operations as MCP tools. Use it in Nexus handler code. |
-| `@temporalio/nexus-mcp/workflow` | Call Nexus-backed MCP tools from a Workflow.                      |
+| Import                           | Purpose                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| `@temporalio/nexus-mcp`          | Mark Nexus operations as MCP tools. Use it in Nexus handler code.                     |
+| `@temporalio/nexus-mcp/workflow` | Call Nexus-backed MCP tools from a Workflow. Return MCP tool results from a Workflow. |
 
 > [!NOTE]
 > This project is currently experimental. APIs are subject to change.
@@ -62,6 +62,40 @@ Register `weatherHandler` on a Worker with `nexusServices` as usual.
 - `list_tools` lists only the operations wrapped in `tool`.
 - `tool` also takes `title`, `annotations`, and `meta`.
 - `service` adds `list_tools` to the service definition, for typed callers of `list_tools`.
+
+### Return images and other content
+
+An operation that returns an object gives structured content and its JSON text. Other outputs give
+text. To return images, audio, resource links, or an error with structured content, return
+`toolResult` with an MCP `CallToolResult`. The output type is `ToolResult`.
+
+```ts
+import { proxyActivities } from '@temporalio/workflow';
+import { toolResult, type ToolResult } from '@temporalio/nexus-mcp/workflow';
+import type * as activities from './activities';
+
+const { drawChart } = proxyActivities<typeof activities>({ startToCloseTimeout: '1 minute' });
+
+export async function chartWorkflow(input: ChartInput): Promise<ToolResult> {
+  const pngBase64 = await drawChart(input);
+  return toolResult({
+    content: [
+      { type: 'image', data: pngBase64, mimeType: 'image/png' },
+      { type: 'text', text: 'Sales by month' },
+    ],
+  });
+}
+```
+
+- Operations, Workflows, Activities, and Updates can return it. Import it from
+  `@temporalio/nexus-mcp/workflow` in Workflow code, and from `@temporalio/nexus-mcp` in other code.
+- Omit `outputSchema` for the tool.
+- Do not return a `CallToolResult` without `toolResult`. The client gets it as JSON text.
+- With `isError`, the client gets a tool error, but the Nexus operation completes. To fail
+  the operation, throw `ApplicationFailure` in a Workflow, or `nexus.OperationError` in a sync
+  operation.
+- The result counts against the Temporal payload size limit. For a large file, return a
+  `resource_link` with a URL that the client can open. The connector does not serve resources.
 
 ## Serve tools to MCP clients
 

@@ -11,7 +11,7 @@ import {
   WorkflowRunOperationHandler,
   startWorkflow,
 } from '@temporalio/nexus';
-import { serviceHandler, tool } from '@temporalio/nexus-mcp';
+import { serviceHandler, tool, type ToolResult } from '@temporalio/nexus-mcp';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import * as activities from './activities';
 import { Input, Output, SERVICE, keeperId } from './contract';
@@ -27,6 +27,7 @@ const contractService = nexus.service(SERVICE, {
   // The operation name differs from the key.
   renamedEcho: nexus.operation<Input, Output>({ name: 'renamed_echo' }),
   custom_async: nexus.operation<Input, Output>(),
+  image: nexus.operation<Input, ToolResult>(),
   fail: nexus.operation<Input, Output>(),
   slow: nexus.operation<Input, Output>(),
 });
@@ -104,6 +105,13 @@ function contractHandler(taskQueue: string) {
         } satisfies nexus.OperationHandler<Input, Output>,
         description: 'Start a custom async operation.',
         ...schemas,
+      }),
+      image: tool({
+        handler: new WorkflowRunOperationHandler<Input, ToolResult>(
+          async (ctx, input) => await startWorkflow(ctx, 'ImageWorkflow', { workflowId: ctx.requestId, args: [input] }),
+        ),
+        description: 'Return an image from a Workflow run.',
+        inputSchema: Input,
       }),
       fail: tool({
         handler: async (_ctx: nexus.StartOperationContext, input: Input): Promise<Output> => {

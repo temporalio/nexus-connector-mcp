@@ -1,7 +1,12 @@
 /** Workflows of the e2e fixtures. */
 
 import { condition, defineUpdate, setHandler, sleep } from '@temporalio/workflow';
-import { NexusMCPClient, type NexusOperationOptions } from '@temporalio/nexus-mcp/workflow';
+import {
+  NexusMCPClient,
+  toolResult,
+  type NexusOperationOptions,
+  type ToolResult,
+} from '@temporalio/nexus-mcp/workflow';
 import type { Input, Output } from './contract';
 
 export const echoUpdate = defineUpdate<Output, [Input]>('echo');
@@ -21,6 +26,16 @@ export async function KeeperWorkflow(): Promise<void> {
 export async function SlowWorkflow(input: Input): Promise<Output> {
   await sleep('1 hour');
   return { message: input.message, kind: 'workflow' };
+}
+
+/** Returns an image and the input message. The image data is "png" in Base64. */
+export async function ImageWorkflow(input: Input): Promise<ToolResult> {
+  return toolResult({
+    content: [
+      { type: 'image', data: 'cG5n', mimeType: 'image/png' },
+      { type: 'text', text: input.message },
+    ],
+  });
 }
 
 /** Timeouts in milliseconds, by name. */
