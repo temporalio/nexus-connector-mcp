@@ -14,6 +14,15 @@ export const LIST_TOOLS_OPERATION = 'list_tools';
 export const RESERVED_PREFIX = '__temporal_';
 
 /**
+ * Report whether name can be a tool name. A tool name is not empty.
+ * {@link LIST_TOOLS_OPERATION} and names that start with {@link RESERVED_PREFIX}
+ * are reserved.
+ */
+export function isToolName(name: string): boolean {
+  return name.trim() !== '' && name !== LIST_TOOLS_OPERATION && !name.startsWith(RESERVED_PREFIX);
+}
+
+/**
  * Marks a Nexus operation result that is already an MCP tool result.
  *
  * When a tool lives on an upstream MCP server, the outbound proxy calls the

@@ -74,13 +74,14 @@ Subprocess fixtures:
 | --- | --- | --- | --- |
 | `handler_kinds_test.go` | `TestHandlerKinds` | `go-mcp` × each handler | Each operation kind: sync, Workflow run and start, Activity, Update, sync Temporal operation, renamed operation. |
 | | `TestCustomAsyncHandler` | MCP tasks client × each handler | A custom async handler returns a working task. |
-| `inbound_modes_test.go` | `TestToolCall…`, `TestReturnTask…`, `TestTaskCancel…`, `TestClientCancel…`, `TestUnknownTool…` | MCP tasks client × Go handler. `TestUnknownToolFromMCPClient`: `go-mcp` × each handler. | Tasks, the wait budget, cancellation, unknown tools. |
+| `inbound_modes_test.go` | `TestToolCall…`, `TestReturnTask…`, `TestTaskCancel…`, `TestClientCancel…`, `TestUnknownTool…` | MCP tasks client × Go handler | Tasks, the wait budget, cancellation, unknown tools. |
+| | `TestUnlistedOperation` | Each caller × `tool-lists` | An operation that `list_tools` does not return cannot be called. |
 | `cross_language_test.go` | `TestCrossLanguage` | Each caller × each handler | Sync, Workflow run, failure. |
 | | `TestDuplicateToolNames` | `python`, `typescript` × `tool-lists` | A duplicate tool name fails the caller with a non-retryable error. |
 | `schema_parity_test.go` | `TestSchemaParity` | `go-mcp` × each handler | All handlers list the same schemas. |
 | `operation_options_test.go` | `TestNexusOperationOptions`, `TestNexusOperationTimeout` | `python`, `typescript` × Go handler | Operation timeouts in the caller history. A timeout gives a tool error. |
 | `outbound_test.go` | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestOutboundInvalidToolList` | Each caller × each proxy | Result, tool error, JSON-RPC error, unknown tool. HTTP 401 and 503, and invalid tool lists, fail with no retries. |
-| | `TestOutboundToolNewUpstream` | `go-mcp` × each proxy | A tool added upstream after the proxy cached the list. The call does no `tools/list`. |
+| | `TestOutboundToolNewUpstream` | `go-mcp` × each proxy | A tool added upstream after the proxy cached the list. |
 | `multiple_services_test.go` | `TestMultipleServices…`, `TestServesNameThatBreaksMCPRules`, `TestPrefixMakesReservedName`, `TestServiceNameThatCanStartToolNames`, `TestListCancelledWithUncomparableCause` | `go-mcp` × one connector with more than one service | Merged tool list, invalid list, tool names, prefixes, service name checks, a cancelled `tools/list`. |
 
 ## Fixtures
@@ -93,7 +94,7 @@ Each Worker has a task queue and the Nexus endpoint `e2e-<task queue>`.
 | `proxy-<lang>` | Proxy of `<lang>` for the shared upstream | `TestOutbound`, `TestOutboundUnknownTool`, `TestOutboundHTTPErrorStatus`, `TestMultipleServices` |
 | `proxy-<lang>-<list>` | Proxy for an upstream with an invalid list: `reserved` or `duplicate` | `TestOutboundInvalidToolList` |
 | `proxy-<lang>-new-upstream` | Proxy with its own upstream | `TestOutboundToolNewUpstream` |
-| `tool-lists` | Go services with special tool lists | `TestDuplicateToolNames`, `multiple_services_test.go` |
+| `tool-lists` | Go services with special tool lists | `TestDuplicateToolNames`, `TestUnlistedOperation`, `multiple_services_test.go` |
 | `slow-tools` | Go service with a slow `list_tools` | `TestListCancelledWithUncomparableCause` |
 
 The contract echo operations return `{message, kind}`. `kind` is the Temporal primitive that ran:

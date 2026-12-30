@@ -408,25 +408,15 @@ func unknownTool(name string) *jsonrpc.Error {
 // resolveTool returns the route and the operation of the tool that the client
 // calls name.
 //
-// With one service and no prefix, the tool name is the operation name, and no
-// list is read. A reserved operation name is an unknown tool. An operation
-// that the service does not have fails, and the failure becomes a tool error.
-// Otherwise the connector reads the merged tool list to find the service. A
-// name that the list does not have is an unknown tool. The list has no
-// reserved operations, so a name with the prefix that looks like a reserved
-// operation, such as "list_tools" for the tool "tools" of the service "list",
-// is a tool.
+// It reads the merged tool list, so a client can start only the operations
+// that list_tools returns. A service can have other operations, and a name that
+// is not in the list is an unknown tool. The list has no reserved operations,
+// so a name with the prefix that looks like a reserved operation, such as
+// "list_tools" for the tool "tools" of the service "list", is a tool.
 //
 // TODO(long-nt-tran): resolve names from the cached tool list, so each
-// tools/call does not run list_tools on every service, and a single service
-// also rejects unknown tools.
+// tools/call does not run list_tools on every service.
 func (c *connector) resolveTool(ctx context.Context, prefix, name string) (*route, string, error) {
-	if len(c.routes) == 1 && !c.opts.PrefixToolNames {
-		if !wire.IsToolName(name) {
-			return nil, "", unknownTool(name)
-		}
-		return c.routes[0], name, nil
-	}
 	list, err := c.routedTools(ctx, prefix)
 	if err != nil {
 		return nil, "", err

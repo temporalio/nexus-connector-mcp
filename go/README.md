@@ -95,9 +95,16 @@ func main() {
 | MCP method | Nexus |
 | --- | --- |
 | `tools/list` | Runs the `list_tools` operation of each service and merges the tools. Fails if one service fails or takes more than 30 seconds. |
-| `tools/call` | Starts the operation of the tool on its service and waits for its result. |
+| `tools/call` | Checks the name against the tool list. Then starts the operation of the tool on its service and waits for its result. |
 | `tasks/get` | Describes the operation. Returns the result when it is complete. |
 | `tasks/cancel` | Cancels the operation. |
+
+An MCP client can call only the tools that `list_tools` returns. Other operations of the service are
+unknown tools, which return a JSON-RPC `InvalidParams` error. Each tool call runs the `list_tools`
+operations of all services first. As a result:
+
+- A tool call waits for the slowest `list_tools`. This also applies when `ReturnTaskAfter` is `0`.
+- If one service fails `list_tools`, tool calls to the other services also fail.
 
 Each tool call starts a standalone Nexus operation in the namespace of `Client`. The Nexus endpoint
 must allow that namespace as a caller. A failed operation returns a tool result with `isError` set.
@@ -145,14 +152,6 @@ service at run time, so the connector serves it with a warning.
 
 The connector logs each warning about tool names at warn level once, and at debug level on later
 `tools/list` calls.
-
-With more than one service, or with `PrefixToolNames`, each tool call runs the `list_tools`
-operations of all services to find the service of the tool. As a result:
-
-- A tool call waits for the slowest `list_tools`. This also applies when `ReturnTaskAfter` is `0`.
-- If one service fails `list_tools`, tool calls to the other services also fail.
-- An unknown tool name returns a JSON-RPC `InvalidParams` error. With one service and no prefix, the
-  connector starts the operation, and an unknown tool returns a tool result with `isError` set.
 
 ### Tasks
 

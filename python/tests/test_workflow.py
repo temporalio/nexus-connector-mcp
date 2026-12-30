@@ -67,6 +67,8 @@ async def test_list_tools_returns_tool_definitions(
     [
         ({"tools": [{"name": "a", "inputSchema": {}}] * 2}, "more than once"),
         ({"tools": [{"name": "", "inputSchema": {}}]}, "without a name"),
+        ({"tools": [{"name": " ", "inputSchema": {}}]}, "without a name"),
+        ({"tools": [{"name": "list_tools", "inputSchema": {}}]}, "reserved tool name"),
         ({"tools": [{"name": 5}]}, "invalid tool list"),
         ([], "invalid tool list"),
     ],
@@ -116,15 +118,55 @@ async def test_call_tool_calls_the_operation_of_the_same_name(
     assert isinstance(result.content[0], types.TextContent)
     assert '"answer": 42' in result.content[0].text
 
+    # Only the first call lists the tools.
     await client.call_tool("lookup")
-    assert fake.calls == [("lookup", {"q": "x"}), ("lookup", {})]
+    assert fake.calls == [
+        ("list_tools", None),
+        ("lookup", {"q": "x"}),
+        ("lookup", {}),
+    ]
 
 
-async def test_empty_and_list_tools_names_raise_invalid_params(
+async def test_call_tool_does_not_run_an_operation_that_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, fake = _client(monkeypatch, {"internal": "secret"})
+    await client.list_tools()
+    result = await client.call_tool("internal")
+    assert result.is_error is True
+    assert isinstance(result.content[0], types.TextContent)
+    assert result.content[0].text == "Unknown tool 'internal'"
+    # The miss refreshes the list once. The operation does not run.
+    assert fake.calls == [("list_tools", None)] * 2
+
+
+async def test_call_tool_finds_a_tool_that_was_added_after_the_last_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, fake = _client(monkeypatch, {"late": "ok"})
+    await client.list_tools()
+    fake.results["list_tools"] = {
+        "tools": [{"name": "late", "inputSchema": {"type": "object"}}]
+    }
+    result = await client.call_tool("late")
+    assert result.is_error is False
+    assert [name for name, _ in fake.calls] == ["list_tools", "list_tools", "late"]
+
+
+async def test_failed_list_becomes_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, fake = _client(monkeypatch, {"list_tools": ApplicationError("down")})
+    result = await client.call_tool("lookup")
+    assert result.is_error is True
+    assert isinstance(result.content[0], types.TextContent)
+    assert result.content[0].text == "down"
+    assert fake.calls == [("list_tools", None)]
+
+
+async def test_empty_and_reserved_names_raise_invalid_params(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, fake = _client(monkeypatch, {})
-    for name in ["", "list_tools"]:
+    for name in ["", " ", "list_tools", "__temporal_op"]:
         with pytest.raises(MCPError) as info:
             await client.call_tool(name)
         assert info.value.error.code == types.INVALID_PARAMS
@@ -275,7 +317,8 @@ async def test_start_to_close_timeout_turns_off_the_default(
     config = NexusOperationConfig(start_to_close_timeout=timedelta(minutes=5))
     client, nexus = _recording_client(monkeypatch, config)
     await client.call_tool("lookup")
-    assert nexus.options == [{"start_to_close_timeout": timedelta(minutes=5)}]
+    # call_tool lists the tools first, with the client options.
+    assert nexus.options == [{"start_to_close_timeout": timedelta(minutes=5)}] * 2
 
 
 async def test_call_config_overrides_client_config_by_key(
@@ -286,6 +329,7 @@ async def test_call_config_overrides_client_config_by_key(
         cancellation_type=temporalio.workflow.NexusOperationCancellationType.ABANDON,
     )
     client, nexus = _recording_client(monkeypatch, config)
+    await client.list_tools(nexus_operation_config={"summary": "list"})
     await client.call_tool(
         "lookup",
         nexus_operation_config={
@@ -293,18 +337,17 @@ async def test_call_config_overrides_client_config_by_key(
             "summary": "lookup",
         },
     )
-    await client.list_tools(nexus_operation_config={"summary": "list"})
     abandon = temporalio.workflow.NexusOperationCancellationType.ABANDON
     assert nexus.options == [
-        {
-            "schedule_to_close_timeout": timedelta(minutes=10),
-            "cancellation_type": abandon,
-            "summary": "lookup",
-        },
         {
             "schedule_to_close_timeout": timedelta(minutes=5),
             "cancellation_type": abandon,
             "summary": "list",
+        },
+        {
+            "schedule_to_close_timeout": timedelta(minutes=10),
+            "cancellation_type": abandon,
+            "summary": "lookup",
         },
     ]
 

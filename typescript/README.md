@@ -85,6 +85,9 @@ export async function agentWorkflow(city: string): Promise<void> {
 
 - `listTools` returns `Tool[]` from `@modelcontextprotocol/sdk`.
 - `callTool` returns a `CallToolResult`. A failed operation returns a result with `isError` set.
+- `callTool` runs only the operations that `list_tools` returns. It checks the name against the last
+  list, and runs `list_tools` once if the name is not there. A name that is still not listed returns
+  a result with `isError` set.
 - The Workflow waits for each operation durably. Workflow cancellation cancels the operation.
 - `nexusOperationOptions` sets the Nexus operation options, such as timeouts. Pass it to the
   constructor for all operations, or as the last argument of `listTools` and `callTool` for one

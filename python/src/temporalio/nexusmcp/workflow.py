@@ -19,6 +19,7 @@ from temporalio.nexusmcp._wire import (
     LIST_TOOLS_OPERATION,
     RESULT_FORMAT_KEY,
     RESULT_FORMAT_MCP,
+    is_tool_name,
 )
 
 __all__ = ["NexusMCPClient", "NexusOperationConfig"]
@@ -61,9 +62,10 @@ class NexusMCPClient:
     """MCP client that calls tools through Workflow Nexus operations.
 
     ``list_tools`` runs the ``list_tools`` operation of the service.
-    ``call_tool`` runs the Nexus operation that has the tool name. The
-    Workflow waits for each operation durably, so a long-running tool needs no
-    polling. Workflow cancellation cancels the operation.
+    ``call_tool`` runs the Nexus operation that has the tool name. It runs only
+    operations that ``list_tools`` returns. The Workflow waits for each
+    operation durably, so a long-running tool needs no polling. Workflow
+    cancellation cancels the operation.
 
     Each operation uses ``nexus_operation_config`` from the constructor. A
     config passed to ``list_tools`` or ``call_tool`` overrides it for that call,
@@ -97,6 +99,8 @@ class NexusMCPClient:
             raise ValueError("service and endpoint are required")
         _check_config(nexus_operation_config)
         self._service = service
+        # The names in the last tool list. None until list_tools succeeds.
+        self._tool_names: set[str] | None = None
         self._config = NexusOperationConfig(**(nexus_operation_config or {}))
         # create_nexus_client only stores the service and endpoint. It does not
         # need the Workflow runtime, so the constructor can run outside a
@@ -118,10 +122,10 @@ class NexusMCPClient:
         Raises:
             ValueError: If nexus_operation_config has an unknown key.
             ApplicationError: If the service returns an invalid tool list, a
-                tool without a name, or the same tool name more than once. The
-                error is non-retryable and fails the Workflow. Another
-                exception would fail the Workflow task, and each retry would
-                read the same result from history.
+                tool without a name, a reserved tool name, or the same tool
+                name more than once. The error is non-retryable and fails the
+                Workflow. Another exception would fail the Workflow task, and
+                each retry would read the same result from history.
         """
         config = self._operation_config(nexus_operation_config)
         value = await self._execute(LIST_TOOLS_OPERATION, None, config)
@@ -134,9 +138,14 @@ class NexusMCPClient:
             ) from None
         names: set[str] = set()
         for tool in manifest.tools:
-            if not tool.name:
+            if not tool.name.strip():
                 raise ApplicationError(
                     f"Service {self._service!r} returned a tool without a name",
+                    non_retryable=True,
+                )
+            if not is_tool_name(tool.name):
+                raise ApplicationError(
+                    f"Service {self._service!r} returned the reserved tool name {tool.name!r}",
                     non_retryable=True,
                 )
             if tool.name in names:
@@ -145,6 +154,7 @@ class NexusMCPClient:
                     non_retryable=True,
                 )
             names.add(tool.name)
+        self._tool_names = names
         return list(manifest.tools)
 
     async def call_tool(
@@ -156,8 +166,9 @@ class NexusMCPClient:
     ) -> types.CallToolResult:
         """Call a tool and wait for its result.
 
-        The tool name is the operation name. An operation that the service
-        does not have fails, and the failure becomes a tool error.
+        The tool name is the operation name. The client checks the name against
+        the last tool list. If the name is not in that list, or there is no
+        list, the client runs ``list_tools`` once with the client options.
 
         Args:
             name: The tool name.
@@ -166,22 +177,24 @@ class NexusMCPClient:
                 override the client options key by key.
 
         Returns:
-            The MCP tool result. A failed operation, or a result that is not a
-            valid tool result, returns a result with ``is_error`` set.
+            The MCP tool result. A name that ``list_tools`` does not return, a
+            failed operation, or a result that is not a valid tool result
+            returns a result with ``is_error`` set.
 
         Raises:
-            MCPError: If the name is empty or ``list_tools``. The code is
-                ``INVALID_PARAMS``.
+            MCPError: If the name is empty or reserved, such as
+                ``list_tools``. The code is ``INVALID_PARAMS``.
             ValueError: If nexus_operation_config has an unknown key.
             CancelledError: If the operation or the Workflow is cancelled.
         """
-        # TODO(long-nt-tran): cache the list_tools result and check the name
-        # against it, so call_tool can start only the operations that
-        # list_tools returns.
-        if not name or name == LIST_TOOLS_OPERATION:
+        if not is_tool_name(name):
             raise MCPError(types.INVALID_PARAMS, f"Unknown tool {name!r}")
         config = self._operation_config(nexus_operation_config)
         try:
+            if not await self._is_listed(name):
+                # The model can pick a name that does not exist. A tool error
+                # lets it pick another one.
+                return _error_result(f"Unknown tool {name!r}")
             result = await self._execute(name, dict(arguments or {}), config)
         except Exception as exc:
             if is_cancelled_exception(exc):
@@ -194,6 +207,12 @@ class NexusMCPClient:
             return _to_call_tool_result(result)
         except (pydantic.ValidationError, TypeError) as exc:
             return _error_result(f"invalid operation result: {exc}")
+
+    async def _is_listed(self, name: str) -> bool:
+        """Report whether list_tools returns name. Refresh the list on a miss."""
+        if self._tool_names is not None and name in self._tool_names:
+            return True
+        return any(tool.name == name for tool in await self.list_tools())
 
     def _operation_config(
         self, override: NexusOperationConfig | None

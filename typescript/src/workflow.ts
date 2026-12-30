@@ -23,7 +23,7 @@ import {
   type NexusServiceClient,
   type StartNexusOperationOptions,
 } from '@temporalio/workflow';
-import { LIST_TOOLS_OPERATION, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
+import { isToolName, LIST_TOOLS_OPERATION, RESULT_FORMAT_KEY, RESULT_FORMAT_MCP } from './wire.js';
 
 // The outbound proxy uses the same default for its Activity timeout.
 const DEFAULT_SCHEDULE_TO_CLOSE_TIMEOUT = '1 minute';
@@ -79,9 +79,9 @@ type AnyService = nexus.ServiceDefinition<Record<string, nexus.OperationDefiniti
  * MCP client that calls tools through Workflow Nexus operations.
  *
  * `listTools` runs the `list_tools` operation of the service. `callTool` runs the
- * Nexus operation that has the tool name. The Workflow waits for each operation
- * durably, so a long-running tool needs no polling. Workflow cancellation cancels
- * the operation.
+ * Nexus operation that has the tool name. It runs only operations that
+ * `list_tools` returns. The Workflow waits for each operation durably, so a
+ * long-running tool needs no polling. Workflow cancellation cancels the operation.
  *
  * Each operation uses `nexusOperationOptions` from the constructor. Options passed
  * to `listTools` or `callTool` override them for that call, key by key. If neither
@@ -94,6 +94,8 @@ export class NexusMCPClient {
   private readonly service: string;
   private readonly nexus: NexusServiceClient<AnyService>;
   private readonly operationOptions: NexusOperationOptions;
+  /** The names in the last tool list. Undefined until listTools succeeds. */
+  private toolNames: ReadonlySet<string> | undefined;
 
   /**
    * @throws TypeError if service or endpoint is empty, or if
@@ -119,9 +121,9 @@ export class NexusMCPClient {
    *   options key by key.
    * @throws TypeError if `options` has an unknown key.
    * @throws ApplicationFailure if the service returns an invalid tool list, a tool
-   *   without a name, or the same tool name more than once. The failure is
-   *   non-retryable and fails the Workflow. Another error would fail the Workflow
-   *   task, and each retry would read the same result from history.
+   *   without a name, a reserved tool name, or the same tool name more than once.
+   *   The failure is non-retryable and fails the Workflow. Another error would fail
+   *   the Workflow task, and each retry would read the same result from history.
    */
   async listTools(options?: NexusOperationOptions): Promise<Tool[]> {
     const operationOptions = this.mergeOptions(options);
@@ -136,28 +138,38 @@ export class NexusMCPClient {
     const tools = parsed.data.tools as Tool[];
     const names = new Set<string>();
     for (const tool of tools) {
-      if (!tool.name) {
+      if (!tool.name.trim()) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned a tool without a name`);
+      }
+      if (!isToolName(tool.name)) {
+        throw ApplicationFailure.nonRetryable(
+          `Service "${this.service}" returned the reserved tool name "${tool.name}"`,
+        );
       }
       if (names.has(tool.name)) {
         throw ApplicationFailure.nonRetryable(`Service "${this.service}" returned tool "${tool.name}" more than once`);
       }
       names.add(tool.name);
     }
+    this.toolNames = names;
     return tools;
   }
 
   /**
    * Call a tool and wait for its result.
    *
-   * The tool name is the operation name. A failed operation, including an
-   * operation that the service does not have, returns a result with `isError` set.
-   * So does a result that is not a valid tool result.
+   * The tool name is the operation name. The client checks the name against the
+   * last tool list. If the name is not in that list, or there is no list, the
+   * client runs `list_tools` once with the client options.
+   *
+   * A name that `list_tools` does not return, a failed operation, or a result that
+   * is not a valid tool result returns a result with `isError` set.
    *
    * @param options The options for this operation. They override the client
    *   options key by key.
    * @throws TypeError if `options` has an unknown key.
-   * @throws McpError with code `InvalidParams` if the name is empty or `list_tools`.
+   * @throws McpError with code `InvalidParams` if the name is empty or reserved,
+   *   such as `list_tools`.
    * @throws The cancellation error if the operation or the Workflow is cancelled.
    */
   async callTool(
@@ -165,14 +177,17 @@ export class NexusMCPClient {
     args?: Record<string, unknown>,
     options?: NexusOperationOptions,
   ): Promise<CallToolResult> {
-    // TODO(long-nt-tran): cache the list_tools result and check the name against
-    // it, so callTool can start only the operations that list_tools returns.
-    if (!name || name === LIST_TOOLS_OPERATION) {
+    if (!isToolName(name)) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown tool "${name}"`);
     }
     const operationOptions = this.mergeOptions(options);
     let value: unknown;
     try {
+      if (!(await this.isListed(name))) {
+        // The model can pick a name that does not exist. A tool error lets it pick
+        // another one.
+        return errorResult(`Unknown tool "${name}"`);
+      }
       value = await this.execute(name, args ?? {}, operationOptions);
     } catch (err) {
       if (isCancellation(err)) {
@@ -181,6 +196,15 @@ export class NexusMCPClient {
       return errorResult(failureMessage(err));
     }
     return toCallToolResult(value);
+  }
+
+  /** Report whether list_tools returns name. Refresh the list on a miss. */
+  private async isListed(name: string): Promise<boolean> {
+    if (this.toolNames?.has(name)) {
+      return true;
+    }
+    // Check the list that this call read. A parallel call can replace toolNames.
+    return (await this.listTools()).some((tool) => tool.name === name);
   }
 
   /** Return the client options with override applied, plus the default timeout. */
