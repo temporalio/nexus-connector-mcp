@@ -18,6 +18,11 @@ const (
 	// readWait limits how long tools/list waits for a read when there is a last
 	// list to serve.
 	readWait = 5 * time.Second
+	// maxPagesAge is the longest time that the later pages of tools/list come
+	// from the list that getPage returned, without a read. Another connector
+	// instance can serve the first page, and a list that this instance returned
+	// long ago can differ from the list of that instance.
+	maxPagesAge = 30 * time.Second
 )
 
 // toolCache holds the last merged tool list. Concurrent callers share one
@@ -33,6 +38,11 @@ type toolCache struct {
 	mu sync.RWMutex
 	// list is nil until a read succeeds.
 	list *toolList
+	// lastReturnedAt is the last time that getPage got the list from get. A
+	// later page that comes from the last list does not change it. It also
+	// counts when a read failed, so that each later page does not wait for a
+	// service that is down.
+	lastReturnedAt time.Time
 	// expiresAt is when the next get reads the list again.
 	expiresAt time.Time
 	// nextUnknownToolReadAt is the earliest time that a name that is not in the
@@ -75,6 +85,27 @@ func (c *toolCache) get(ctx context.Context) (*toolList, int, error) {
 		return nil, 0, err
 	}
 	return list, ttlMsLeft, nil
+}
+
+// getPage returns the tool list for the page after cursor, and how many
+// milliseconds it stays fresh. A later page comes from the last list if getPage
+// returned it recently and it has the cursor. Otherwise getPage runs get.
+func (c *toolCache) getPage(ctx context.Context, cursor string) (*toolList, int, error) {
+	c.mu.RLock()
+	recent := time.Since(c.lastReturnedAt) <= maxPagesAge
+	c.mu.RUnlock()
+	if list, ttlMsLeft := c.snapshot(); cursor != "" && recent && list != nil {
+		if _, ok := list.byName[cursor]; ok {
+			return list, ttlMsLeft, nil
+		}
+	}
+	list, ttlMsLeft, err := c.get(ctx)
+	if err == nil {
+		c.mu.Lock()
+		c.lastReturnedAt = time.Now()
+		c.mu.Unlock()
+	}
+	return list, ttlMsLeft, err
 }
 
 // find returns the tool that the client calls name.

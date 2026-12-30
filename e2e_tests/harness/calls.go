@@ -137,12 +137,12 @@ func (e *Env) callThroughConnector(ctx context.Context, endpoint, service, tool 
 		return CallResult{}, err
 	}
 	defer func() { _ = session.Close() }()
-	listed, err := session.ListTools(ctx, nil)
-	if err != nil {
-		return CallResult{}, fmt.Errorf("tools/list: %w", err)
-	}
 	var result CallResult
-	for _, t := range listed.Tools {
+	// Tools reads all pages of the list.
+	for t, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			return CallResult{}, fmt.Errorf("tools/list: %w", err)
+		}
 		result.Tools = append(result.Tools, t.Name)
 	}
 	slices.Sort(result.Tools)

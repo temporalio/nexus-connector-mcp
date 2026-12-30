@@ -139,16 +139,19 @@ func Register(svc *nexus.Service, tools ...MarkedTool) error {
 		ops = append(ops, marked.op)
 		defs = append(defs, marked.tool)
 	}
-	// The tool list does not change after Register. The zero Cacheable encodes
-	// an empty cacheScope, which other MCP SDKs reject, so set the cache
-	// fields.
-	manifest := &mcp.ListToolsResult{
-		Tools:     defs,
-		Cacheable: mcp.Cacheable{TTLMs: 0, CacheScope: "private"},
-	}
 	ops = append(ops, nexus.NewSyncOperation(wire.ListToolsOperation,
-		func(context.Context, nexus.NoValue, nexus.StartOperationOptions) (*mcp.ListToolsResult, error) {
-			return manifest, nil
+		func(_ context.Context, input *wire.ListToolsInput, _ nexus.StartOperationOptions) (*mcp.ListToolsResult, error) {
+			page, nextCursor, err := wire.ListToolsPage(defs, input)
+			if err != nil {
+				return nil, err
+			}
+			// The zero Cacheable encodes an empty cacheScope, which other MCP
+			// SDKs reject, so set the cache fields.
+			return &mcp.ListToolsResult{
+				Tools:      page,
+				NextCursor: nextCursor,
+				Cacheable:  mcp.Cacheable{TTLMs: 0, CacheScope: "private"},
+			}, nil
 		}))
 	if err := svc.Register(ops...); err != nil {
 		return fmt.Errorf("nexusmcp: %w", err)

@@ -45,6 +45,9 @@ func listTools(ctx context.Context, u *Upstream) ([]*mcp.Tool, error) {
 	// upstream MCP server's tools via a "tools/list" call. The loop reads every
 	// page. It does not use session.Tools(...), because that iterator hides the
 	// cursors, and a cursor that repeats would make it read pages forever.
+	//
+	// TODO(long-nt-tran): reevaluate whether we should chunk fetches in the
+	// connector. This holds all pages of the upstream in memory.
 	tools := []*mcp.Tool{}
 	names := map[string]bool{}
 	seenCursors := map[string]bool{}
@@ -67,6 +70,8 @@ func listTools(ctx context.Context, u *Upstream) ([]*mcp.Tool, error) {
 			names[tool.Name] = true
 			tools = append(tools, tool)
 		}
+		// The SDK does not tell an empty cursor from a missing one, so an empty
+		// cursor ends the list.
 		if page.NextCursor == "" {
 			return tools, nil
 		}

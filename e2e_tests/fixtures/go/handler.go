@@ -6,6 +6,7 @@ package gofixtures
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nexus-rpc/sdk-go/nexus"
@@ -54,6 +55,10 @@ const (
 	// the tools.
 	listToolsOperation = "list_tools"
 )
+
+// largeDescription is the description of each tool of the large service and the
+// large upstream.
+var largeDescription = strings.Repeat("x", contract.LargeDescriptionBytes)
 
 // newToolListServices returns the services that the tool-list handler
 // serves, and SlowToolsService. Their list_tools operations are plain sync
@@ -210,15 +215,34 @@ func newContractService(taskQueue string) (*nexus.Service, error) {
 	return service, err
 }
 
-// StartHandler starts a Worker for the contract service on taskQueue, and the KeeperWorkflow that the update operation targets. The
+// newLargeService returns the large service.
+func newLargeService() (*nexus.Service, error) {
+	tools := make([]nexusmcp.MarkedTool, 0, len(contract.LargeTools))
+	for _, name := range contract.LargeTools {
+		echo := nexus.NewSyncOperation(name, func(_ context.Context, in contract.Input, _ nexus.StartOperationOptions) (contract.Output, error) {
+			return contract.Output{Message: in.Message, Kind: contract.KindSync}, nil
+		})
+		tools = append(tools, nexusmcp.Tool(echo, nexusmcp.ToolOptions{Description: largeDescription}))
+	}
+	service := nexus.NewService(contract.LargeService)
+	return service, nexusmcp.Register(service, tools...)
+}
+
+// StartHandler starts a Worker for the contract service and the large service
+// on taskQueue, and the KeeperWorkflow that the update operation targets. The
 // returned function stops the Worker.
 func StartHandler(ctx context.Context, c client.Client, taskQueue string) (func(), error) {
 	service, err := newContractService(taskQueue)
 	if err != nil {
 		return nil, err
 	}
+	large, err := newLargeService()
+	if err != nil {
+		return nil, err
+	}
 	w := worker.New(c, taskQueue, worker.Options{})
 	w.RegisterNexusService(service)
+	w.RegisterNexusService(large)
 	w.RegisterWorkflowWithOptions(EchoWorkflow, workflow.RegisterOptions{Name: contract.EchoWorkflowName})
 	w.RegisterWorkflowWithOptions(KeeperWorkflow, workflow.RegisterOptions{Name: contract.KeeperWorkflowName})
 	w.RegisterWorkflowWithOptions(SlowWorkflow, workflow.RegisterOptions{Name: contract.SlowWorkflowName})

@@ -30,6 +30,7 @@ import type {
   SyncOperationHandler,
 } from 'nexus-rpc';
 import * as z from 'zod';
+import { listToolsPage, type ListToolsInput } from './pages.js';
 import { LIST_TOOLS_OPERATION, RESERVED_PREFIX } from './wire.js';
 
 type JSONObjectSchema = Tool['inputSchema'];
@@ -37,8 +38,10 @@ type JSONObjectSchema = Tool['inputSchema'];
 /**
  * Add the `list_tools` operation to a Nexus service definition.
  *
- * `list_tools` takes no input and returns `{ tools: [...] }`, an MCP `tools/list`
- * result. Use the returned definition for typed callers of `list_tools`.
+ * `list_tools` returns `{ tools: [...] }`, an MCP `tools/list` result. If the
+ * result has a `nextCursor`, the input `{ cursor: nextCursor }` returns the next
+ * page. The input of the first page is `null`. Use the returned definition for
+ * typed callers of `list_tools`.
  * {@link serviceHandler} adds the operation to the handler definition, so the
  * handler side does not need it.
  *
@@ -52,7 +55,7 @@ export function service<Ops extends OperationMap>(definition: ServiceDefinition<
   }
   return nexus.service(definition.name, {
     ...definition.operations,
-    [LIST_TOOLS_OPERATION]: nexus.operation<null, ListToolsResult>({ name: LIST_TOOLS_OPERATION }),
+    [LIST_TOOLS_OPERATION]: nexus.operation<ListToolsInput, ListToolsResult>({ name: LIST_TOOLS_OPERATION }),
   }) as unknown as ServiceDefinition<Ops>;
 }
 
@@ -89,8 +92,8 @@ export function serviceHandler<Ops extends OperationMap>(handler: ServiceHandler
     tools.push({ ...marked, name });
   }
   // The tool list does not change after the handler is built.
-  const manifest: ListToolsResult = { tools };
-  const listTools: SyncOperationHandler<null, ListToolsResult> = async () => manifest;
+  const listTools: SyncOperationHandler<ListToolsInput, ListToolsResult> = async (_ctx, input) =>
+    listToolsPage(tools, input);
   return nexus.serviceHandler(service(definition), {
     ...handler.handlers,
     [LIST_TOOLS_OPERATION]: listTools,

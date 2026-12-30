@@ -80,6 +80,16 @@ func (e *Env) NewUpstreamProxy(lang string) (string, *gofixtures.Upstream, error
 	return p.endpoint, p.upstream, err
 }
 
+// LargeProxy starts an upstream with contract.LargeTools and an outbound proxy
+// of lang for it, once. It returns the Nexus endpoint that targets the proxy.
+func (e *Env) LargeProxy(lang string) (string, error) {
+	return Fixture(e, "large-proxy-"+lang, func() (string, error) {
+		upstream := gofixtures.StartLargeUpstream()
+		e.OnStop(upstream.Close)
+		return e.startProxy(lang, "proxy-"+lang+"-large", upstream.URL)
+	})
+}
+
 // InvalidToolLists are the names of the upstreams whose tool list the proxy
 // rejects, with the tools that each one lists.
 var InvalidToolLists = map[string][]*mcp.Tool{

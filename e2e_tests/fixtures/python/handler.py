@@ -7,12 +7,20 @@ import argparse
 import asyncio
 import os
 from datetime import timedelta
+from typing import Any
 
 import nexusrpc
 import nexusrpc.handler
 
 from activities import echo_activity
-from contract import SERVICE, Input, Output
+from contract import (
+    LARGE_DESCRIPTION,
+    LARGE_SERVICE,
+    LARGE_TOOLS,
+    SERVICE,
+    Input,
+    Output,
+)
 from stdin import exit_on_stdin_close
 from temporalio import nexus, nexusmcp
 from temporalio.client import Client, WorkflowUpdateStage
@@ -163,6 +171,31 @@ class ContractHandler:
         )
 
 
+def _large_tool(name: str) -> Any:
+    async def echo(
+        self: Any, ctx: nexusrpc.handler.StartOperationContext, input: Input
+    ) -> Output:
+        return Output(message=input.message, kind="sync")
+
+    # The Nexus SDK finds the operation of a service by the method name.
+    echo.__name__ = name
+    return nexusmcp.tool(description=LARGE_DESCRIPTION)(
+        nexusrpc.handler.sync_operation(echo)
+    )
+
+
+def large_handler() -> Any:
+    """Return the handler of the large service."""
+    operations = dict.fromkeys(LARGE_TOOLS, nexusrpc.Operation[Input, Output])
+    definition: type[Any] = type("Large", (), {"__annotations__": operations})
+    service = nexusrpc.service(name=LARGE_SERVICE)(nexusmcp.service(definition))
+    methods = {name: _large_tool(name) for name in LARGE_TOOLS}
+    handler: type[Any] = type("LargeHandler", (), methods)
+    return nexusrpc.handler.service_handler(service=service)(
+        nexusmcp.service_handler(handler)
+    )()
+
+
 def request_id() -> str:
     """Return the request ID of the running start request.
 
@@ -192,7 +225,7 @@ async def main() -> None:
     worker = Worker(
         client,
         task_queue=args.task_queue,
-        nexus_service_handlers=[ContractHandler(args.task_queue)],
+        nexus_service_handlers=[ContractHandler(args.task_queue), large_handler()],
         workflows=[EchoWorkflow, KeeperWorkflow, SlowWorkflow],
         activities=[echo_activity],
     )
