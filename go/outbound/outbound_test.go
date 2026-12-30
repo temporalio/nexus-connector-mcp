@@ -891,7 +891,7 @@ func TestCallActivityFailuresHoldOnlyTheType(t *testing.T) {
 func TestStreamableHTTPErrorStatusIsUpstreamError(t *testing.T) {
 	t.Parallel()
 
-	for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable, 520} {
 		// The handler reads the request body first. Otherwise the server can
 		// close the connection while the client still sends the body, and the
 		// client sees a network error.
@@ -948,6 +948,14 @@ func TestDefaultClassification(t *testing.T) {
 		{&url.Error{Op: "Post", URL: "upstream", Err: io.EOF}, failureConnection, true},
 		{&url.Error{Op: "Post", URL: "upstream", Err: io.ErrUnexpectedEOF}, failureConnection, true},
 		{fmt.Errorf("call: %w", mcp.ErrConnectionClosed), failureConnection, true},
+		// modelcontextprotocol/go-sdk closes the connection after an HTTP
+		// error status.
+		{fmt.Errorf("%w: POST: %w", mcp.ErrConnectionClosed, errors.New("sending: Unauthorized")), failureOther, false},
+		{fmt.Errorf("%w: POST: %w", mcp.ErrConnectionClosed, mcp.ErrSessionMissing), failureOther, false},
+		{fmt.Errorf("%w: GET: %w: Service Unavailable", mcp.ErrConnectionClosed, &jsonrpc.Error{Code: codeTransportRejected}), failureOther, false},
+		// net/http has no text for 520.
+		{fmt.Errorf("%w: POST: %w", mcp.ErrConnectionClosed, errors.New("sending: ")), failureOther, false},
+		{fmt.Errorf("%w: POST: %w", mcp.ErrConnectionClosed, errors.New("sending: exceeded 5 retries without progress")), failureConnection, true},
 		// The go-sdk wraps a request that got no JSON-RPC response in its
 		// transport-rejected error.
 		{fmt.Errorf("POST: %w: %w", &jsonrpc.Error{Code: codeTransportRejected}, &net.OpError{Op: "dial", Err: errors.New("refused")}), failureConnection, true},

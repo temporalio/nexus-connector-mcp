@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -383,6 +384,12 @@ func defaultClassification(err error) FailureClassification {
 		// unsupported scheme. An EOF is a connection that the server closed
 		// during the request, so the next case classifies it.
 		return FailureClassification{Type: failureProtocol}
+	case errors.Is(err, mcp.ErrConnectionClosed) && isHTTPErrorStatus(err):
+		// For most HTTP error statuses, modelcontextprotocol/go-sdk closes the
+		// connection and also returns the status. The call gets the error that
+		// comes first: the closed connection with the status as its cause, or
+		// only the status. Both are the same failure as the rejected case below.
+		return FailureClassification{Type: failureOther}
 	case errors.As(err, &netErr), errors.Is(err, mcp.ErrConnectionClosed), errors.Is(err, io.EOF),
 		errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.DeadlineExceeded):
 		// For now, this is the only retryable class of errors (connection-based failures).
@@ -399,6 +406,23 @@ func defaultClassification(err error) FailureClassification {
 	default:
 		return FailureClassification{Type: failureOther}
 	}
+}
+
+// isHTTPErrorStatus reports whether err ends with the text of an HTTP status
+// that is not a success. modelcontextprotocol/go-sdk keeps only this text, except
+// for the 404 of a session that the upstream does not have. The text is empty for
+// a status that net/http does not know, such as 520.
+func isHTTPErrorStatus(err error) bool {
+	if errors.Is(err, mcp.ErrSessionMissing) {
+		return true
+	}
+	message := err.Error()
+	for status := http.StatusMultipleChoices; status < 600; status++ {
+		if strings.HasSuffix(message, ": "+http.StatusText(status)) {
+			return true
+		}
+	}
+	return false
 }
 
 // classify uses a user-provided u.ClassifyError(...) to classify if we can
