@@ -32,5 +32,22 @@ func TestTaskShapes(t *testing.T) {
 	require.JSONEq(t, `{"requiredCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`, string(mcpwire.MissingTasksCapability.Data))
 }
 
+func TestDecodeHeaderValue(t *testing.T) {
+	t.Parallel()
+
+	for value, want := range map[string]string{
+		"":                   "",
+		"plain":              "plain",
+		"=?base64?bMO2?=":    "lö",
+		"=?base64?no suffix": "=?base64?no suffix",
+	} {
+		got, ok := mcpwire.DecodeHeaderValue(value)
+		require.True(t, ok, value)
+		require.Equal(t, want, got)
+	}
+	_, ok := mcpwire.DecodeHeaderValue("=?base64?*?=")
+	require.False(t, ok)
+}
+
 // TestTaskMethodsOverMCPClient runs tasks/get, tasks/cancel, and tasks/update
 // through the MCP SDK client and server over an in-memory transport.
