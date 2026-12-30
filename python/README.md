@@ -97,7 +97,9 @@ class AgentWorkflow:
         result = await mcp.call_tool("get_weather", {"city": city})
 ```
 
-- `list_tools` returns `list[mcp.types.Tool]`.
+- `list_tools` returns `list[mcp.types.Tool]`. The client caches the list in Workflow state, with no
+  time limit. `invalidate_tools_cache` clears it. Set `cache_tools_list=False` to run the operation on
+  each `list_tools`.
 - `call_tool` returns `mcp.types.CallToolResult`. A failed operation returns a result with
   `is_error` set.
 - `call_tool` runs only the operations that `list_tools` returns. It checks the name against the last
@@ -156,7 +158,7 @@ Nexus service:
 
 | Nexus operation | Upstream |
 | --- | --- |
-| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down. |
+| `list_tools` | Calls `tools/list`. Returns the last successful list if the upstream is down or takes more than 5 seconds. |
 | Tool name | Starts an Activity that calls `tools/call`. Returns the MCP tool result. |
 
 If the upstream tool returns a result with `isError` set, the caller gets that result and the

@@ -115,7 +115,7 @@ func TestListToolsWithUncomparableCancelCause(t *testing.T) {
 	// is an error value that Go cannot compare.
 	ctx, cancel := context.WithCancelCause(t.Context())
 	time.AfterFunc(50*time.Millisecond, func() { cancel(uncomparableError{reasons: []string{"client went away"}}) })
-	c := twoServices(newFakeClient(), Options{}, tools("lookup"), blockedList)
+	c := twoServices(newFakeClient(), Options{ToolListTTL: NeverCacheTools}, tools("lookup"), blockedList)
 	require.NotPanics(t, func() {
 		_, err := c.listTools(ctx, testPrefix)
 		requireRPCError(t, err, jsonrpc.CodeInternalError, `service "svc-b"`)
@@ -189,7 +189,7 @@ func TestListToolsWarnsOncePerName(t *testing.T) {
 
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	c := twoServices(newFakeClient(), Options{Logger: logger}, tools("lookup", "my tool"), tools("lookup"))
+	c := twoServices(newFakeClient(), Options{Logger: logger, ToolListTTL: NeverCacheTools}, tools("lookup", "my tool"), tools("lookup"))
 	conflict := `msg="more than one service lists the tool; the tool names get the service prefix" tool=lookup`
 	invalid := `msg="the tool name breaks the MCP tool name rules; the connector still serves the tool" tool="my tool" service=svc-a`
 

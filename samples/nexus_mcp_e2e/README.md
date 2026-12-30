@@ -137,7 +137,8 @@ behind OAuth.
 
 - The Temporal UI shows the Workflows: the `CallerWorkflow` runs, the `NexusMCPAgent` sessions of
   the Agent Kit agent, and the Workflows that back `get_delayed_lucky_number`. The history of a
-  caller or agent Workflow shows a Nexus operation for each tool listing and tool call.
+  caller or agent Workflow shows the Nexus operations of its tool calls, and of the tool listings
+  that do not come from the client cache.
 - The Agent Kit UI shows each agent turn with its tool calls.
 - `tasks_client` shows the MCP tasks extension. A call that completes within 2 seconds returns its
   result. A longer call returns a task. The task ID is the Nexus operation ID. `tasks/get`
